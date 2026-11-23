@@ -18,6 +18,11 @@
      roleChanged(role)                     memberRemoved()
      boardDeleted()                        boardUpdated({revision, board})
      activity({activity})                  status("live"|"reconnecting"|"offline", detail?)
+     authFailed({code})  (4401 = signed out / session expired, 4404 = no access)
+
+   Auth: every (re)connect first trades the JWT for a single-use,
+   30-second WebSocket ticket (POST /boards/{id}/ws-ticket), so the
+   long-lived JWT never goes into a URL.
 */
 
 (function (global) {
@@ -55,10 +60,10 @@
       emit("status", { state: state, detail: detail || "" });
     }
 
-    function wsUrl() {
+    function wsUrl(ticket) {
       var proto = global.location.protocol === "https:" ? "wss:" : "ws:";
       return proto + "//" + global.location.host + "/ws/boards/" + boardId +
-        "?token=" + encodeURIComponent(token);
+        "?ticket=" + encodeURIComponent(ticket);
     }
 
     function startHeartbeat() {
@@ -196,6 +201,9 @@
         case "activity":
           emit("activity", msg);
           break;
+        case "session_expired":
+          // The server closes with 4401 next; onclose reports it.
+          break;
         case "pong":
           break;
         default:
@@ -213,9 +221,28 @@
       reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
     }
 
+    function authFailed(code) {
+      setStatus("offline", code === 4401 ? "not signed in" : "no access to this board");
+      emit("authFailed", { code: code });
+    }
+
     function connect() {
       if (!token) { return; }
-      try { ws = new WebSocket(wsUrl()); } catch (e) { scheduleReconnect(); return; }
+      api.wsTicket(boardId).then(function (res) {
+        if (wantClose) { return; }
+        openSocket(res.ticket);
+      }, function (err) {
+        if (wantClose) { return; }
+        if (err && (err.status === 401 || err.status === 404)) {
+          authFailed(err.status === 401 ? 4401 : 4404);
+          return;
+        }
+        scheduleReconnect();
+      });
+    }
+
+    function openSocket(ticket) {
+      try { ws = new WebSocket(wsUrl(ticket)); } catch (e) { scheduleReconnect(); return; }
       ws.onopen = function () { /* welcome confirms the join */ };
       ws.onmessage = function (ev) { handleMessage(ev.data); };
       ws.onerror = function () { /* onclose carries the recovery */ };
@@ -225,8 +252,7 @@
         if (wantClose) { setStatus("offline"); return; }
         if (ev.code === 4401 || ev.code === 4404) {
           // Auth / membership failure: reconnecting will not help.
-          setStatus("offline", ev.code === 4401 ? "not signed in" : "no access to this board");
-          emit("authFailed", { code: ev.code });
+          authFailed(ev.code);
           return;
         }
         scheduleReconnect();

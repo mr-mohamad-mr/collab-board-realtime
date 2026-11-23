@@ -133,9 +133,13 @@ def main() -> int:
         import asyncio
         import websockets
 
+        status, tk = post(f"/boards/{bid}/ws-ticket", {}, auth)
+        check(status == 200 and "ticket" in tk, "WS ticket issued for the board")
+        ticket = tk["ticket"]
+
         async def ws_activity():
             async with websockets.connect(
-                f"ws://127.0.0.1:{PORT}/ws/boards/{bid}?token={alice['access_token']}"
+                f"ws://127.0.0.1:{PORT}/ws/boards/{bid}?ticket={ticket}"
             ) as ws:
                 welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
                 assert welcome["type"] == "welcome" and welcome["revision"] == 1

@@ -122,9 +122,13 @@ def main() -> int:
         import asyncio
         import websockets
 
+        status, tk = post(f"/boards/{board['id']}/ws-ticket", {}, auth)
+        check(status == 200 and "ticket" in tk, "WS ticket issued for the board")
+        ticket = tk["ticket"]
+
         async def ws_roundtrip():
             async with websockets.connect(
-                f"ws://127.0.0.1:{PORT}/ws/boards/{board['id']}?token={token}"
+                f"ws://127.0.0.1:{PORT}/ws/boards/{board['id']}?ticket={ticket}"
             ) as ws:
                 welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
                 assert welcome["type"] == "welcome" and welcome["revision"] == 1

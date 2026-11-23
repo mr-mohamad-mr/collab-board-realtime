@@ -470,9 +470,17 @@
         setRevision(m.revision);
       },
       activity: function (m) { prependActivity(m.activity); },
-      authFailed: function () {
-        toast("You no longer have access to this board.", "error");
+      authFailed: function (f) {
         closeBoard();
+        if (f && f.code === 4401) {
+          // Session expired or token revoked: sign in again.
+          toast("Your session has expired. Please sign in again.", "error");
+          api.setToken(null);
+          currentUser = null;
+          showView("auth");
+          return;
+        }
+        toast("You no longer have access to this board.", "error");
         showView("boards");
         loadBoards();
       },

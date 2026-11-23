@@ -16,7 +16,7 @@ os.environ.setdefault("COLLAB_ENV", "dev")
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import database, rooms  # noqa: E402
+from app import database, ratelimit, rooms, security  # noqa: E402
 from app.main import app, get_db  # noqa: E402
 
 
@@ -36,6 +36,8 @@ def client(tmp_path):
     # path lives on app.state (see app/main.py).
     app.state.db_path = db_path
     rooms.rooms.reset()
+    ratelimit.reset_all()
+    security.tickets.reset()
     app.dependency_overrides[get_db] = _override_db
     with TestClient(app) as c:
         yield c
@@ -51,6 +53,17 @@ def register(client, username, password="password123", display_name=""):
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
+
+
+def ws_ticket(client, token: str, board_id: int) -> str:
+    """Trade a JWT for a single-use WebSocket ticket for one board."""
+    resp = client.post(f"/boards/{board_id}/ws-ticket", headers=auth_headers(token))
+    assert resp.status_code == 200, resp.text
+    return resp.json()["ticket"]
+
+
+def ws_url(client, board_id: int, token: str) -> str:
+    return f"/ws/boards/{board_id}?ticket={ws_ticket(client, token, board_id)}"
 
 
 def auth_headers(token: str) -> dict[str, str]:

@@ -80,6 +80,18 @@ async def main() -> int:
                 assert r.status_code == 201, r.text
                 return r.json()
 
+            async def _ws(token, board):
+                """Trade the JWT for a single-use WS ticket, then connect."""
+                r = await http.post(
+                    f"/boards/{board}/ws-ticket",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert r.status_code == 200, r.text
+                return ws_connect(
+                    f"ws://127.0.0.1:{PORT}/ws/boards/{board}"
+                    f"?ticket={r.json()['ticket']}"
+                )
+
             alice = await _reg("alice")
             bob = await _reg("bob")
             print("PASS register alice + bob")
@@ -102,13 +114,8 @@ async def main() -> int:
                 "type": "note", "x": 100, "y": 200, "w": 240, "h": 160,
                 "text": "Smoke note", "color": "#ffd166", "z": 0,
             }
-            async with ws_connect(
-                f"ws://127.0.0.1:{PORT}/ws/boards/{board_id}"
-                f"?token={alice['access_token']}"
-            ) as aws, ws_connect(
-                f"ws://127.0.0.1:{PORT}/ws/boards/{board_id}"
-                f"?token={bob['access_token']}"
-            ) as bws:
+            async with await _ws(alice["access_token"], board_id) as aws, \
+                    await _ws(bob["access_token"], board_id) as bws:
                 welcome_a = await _recv(aws)
                 assert welcome_a["type"] == "welcome" and welcome_a["revision"] == 0
                 welcome_b = await _recv(bws)
@@ -182,10 +189,7 @@ async def main() -> int:
                 print("PASS REST create broadcast to live WS clients (revision 4)")
 
             # bob's socket closed on context exit -> alice should see a leave
-            async with ws_connect(
-                f"ws://127.0.0.1:{PORT}/ws/boards/{board_id}"
-                f"?token={alice['access_token']}"
-            ) as aws2:
+            async with await _ws(alice["access_token"], board_id) as aws2:
                 welcome = await _recv(aws2)
                 assert [p["username"] for p in welcome["presence"]] == ["alice"]
                 print("PASS reconnect: presence shows only alice after bob left")

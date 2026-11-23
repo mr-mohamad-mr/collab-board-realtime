@@ -1,12 +1,20 @@
-"""WebSocket endpoint: ``WS /ws/boards/{board_id}?token=<jwt>``.
+"""WebSocket endpoint: ``WS /ws/boards/{board_id}?ticket=<ticket>``.
 
-Auth happens BEFORE the socket is accepted (websocket_realtime_builder
-skill: validate access before joining a room): the JWT is decoded and
+The client first trades its JWT for a short-lived, single-use ticket
+(``POST /boards/{id}/ws-ticket``), so the long-lived JWT never appears
+in a URL (and so never in access or proxy logs).
+
+Auth happens BEFORE the socket is accepted: the ticket is redeemed and
 board membership is checked in a worker thread with a fresh SQLite
 connection, and the socket is closed with an application close code
-when auth fails — 4401 bad/missing token, 4404 not a member (the same
-code for a missing board, so existence is never leaked, mirroring the
-REST 404 rule).
+when auth fails — 4401 bad/missing/used/expired ticket, 4404 not a
+member (the same code for a missing board, so existence is never
+leaked, mirroring the REST 404 rule).
+
+The socket inherits the session's expiry (the JWT ``exp`` the ticket
+was minted from). A watchdog closes it with ``session_expired`` +
+4401 when the session ends, so an open socket cannot outlive its
+token; every incoming frame re-checks the expiry too.
 
 After accept the handler loops on incoming frames:
 
@@ -27,6 +35,10 @@ threads.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import time
+
 import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -36,15 +48,18 @@ from . import database, rooms, security, sync
 router = APIRouter()
 
 
-def _authorize(db_path, board_id: int, token: str | None) -> tuple[dict, str, int]:
-    """Validate token + membership; returns (user, role, board revision)."""
-    if not token:
-        raise security.AuthError("missing token")
-    payload = security.decode_token(token)
+def _authorize(
+    db_path, board_id: int, ticket: str | None
+) -> tuple[dict, str, int, int]:
+    """Redeem the ticket + check membership; returns (user, role, board
+    revision, session expiry as a unix timestamp)."""
+    if not ticket:
+        raise security.AuthError("missing ticket")
+    entry = security.tickets.redeem(ticket, board_id)
     conn = database.connect(db_path)
     try:
         user = conn.execute(
-            "SELECT * FROM users WHERE id = ?", (payload["sub"],)
+            "SELECT * FROM users WHERE id = ?", (entry["user_id"],)
         ).fetchone()
         if user is None:
             raise security.AuthError("unknown user")
@@ -59,7 +74,7 @@ def _authorize(db_path, board_id: int, token: str | None) -> tuple[dict, str, in
         ).fetchone()
         if board is None:
             raise sync.NotMemberError("board not found")
-        return dict(user), member["role"], board["revision"]
+        return dict(user), member["role"], board["revision"], entry["session_exp"]
     finally:
         conn.close()
 
@@ -75,13 +90,13 @@ def _apply_op(db_path, board_id: int, user_id: int, msg: sync.ClientMessage) -> 
 @router.websocket("/ws/boards/{board_id}")
 async def board_socket(websocket: WebSocket, board_id: int) -> None:
     db_path = websocket.scope["app"].state.db_path
-    token = websocket.query_params.get("token")
+    ticket = websocket.query_params.get("ticket")
     try:
-        user, role, revision = await anyio.to_thread.run_sync(
-            _authorize, db_path, board_id, token
+        user, role, revision, session_exp = await anyio.to_thread.run_sync(
+            _authorize, db_path, board_id, ticket
         )
     except security.AuthError:
-        await websocket.close(code=rooms.CLOSE_UNAUTHORIZED, reason="invalid token")
+        await websocket.close(code=rooms.CLOSE_UNAUTHORIZED, reason="invalid ticket")
         return
     except sync.NotMemberError:
         await websocket.close(code=rooms.CLOSE_NOT_FOUND, reason="board not found")
@@ -101,11 +116,15 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
 
     op_limiter = sync.RateLimiter(sync.MAX_OPS_PER_WINDOW, sync.OP_WINDOW_SECONDS)
     cursor_limiter = sync.RateLimiter(sync.MAX_CURSORS_PER_SECOND, 1.0)
+    watchdog = asyncio.ensure_future(_expire_session(websocket, session_exp))
     try:
         while True:
             try:
                 text = await websocket.receive_text()
             except WebSocketDisconnect:
+                break
+            if time.time() >= session_exp:
+                await _close_expired(websocket)
                 break
             if len(text.encode("utf-8")) > sync.MAX_MESSAGE_BYTES:
                 await websocket.send_json(
@@ -204,4 +223,20 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                     {"type": "activity", "activity": result["activity"]},
                 )
     finally:
+        watchdog.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watchdog
         await rooms.rooms.leave(board_id, websocket, user)
+
+
+async def _close_expired(websocket: WebSocket) -> None:
+    with contextlib.suppress(Exception):
+        await websocket.send_json({"type": "session_expired"})
+    with contextlib.suppress(Exception):
+        await websocket.close(code=rooms.CLOSE_UNAUTHORIZED, reason="session expired")
+
+
+async def _expire_session(websocket: WebSocket, session_exp: int) -> None:
+    """Close the socket when the session it was opened with expires."""
+    await asyncio.sleep(max(0.0, session_exp - time.time()))
+    await _close_expired(websocket)

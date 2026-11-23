@@ -33,12 +33,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
-from . import activity, database, rooms, schemas, security
+from . import activity, database, ratelimit, rooms, schemas, security
 from .websocket import router as ws_router
 
 
@@ -89,16 +89,21 @@ def get_db() -> Generator[sqlite3.Connection, None, None]:
 DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
-def get_current_user(
-    db: DbDep,
+def get_token_payload(
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> sqlite3.Row:
+) -> dict:
     if creds is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing token")
     try:
-        payload = security.decode_token(creds.credentials)
+        return security.decode_token(creds.credentials)
     except security.AuthError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid token") from None
+
+
+PayloadDep = Annotated[dict, Depends(get_token_payload)]
+
+
+def get_current_user(db: DbDep, payload: PayloadDep) -> sqlite3.Row:
     user = db.execute(
         "SELECT * FROM users WHERE id = ?", (payload["sub"],)
     ).fetchone()
@@ -204,8 +209,23 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce(limiter: ratelimit.SlidingWindowLimiter, key: str) -> None:
+    wait = limiter.hit(key)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "too many attempts, try again later",
+            headers=ratelimit.retry_after_header(wait),
+        )
+
+
 @app.post("/auth/register", status_code=status.HTTP_201_CREATED)
-def register(data: schemas.RegisterIn, db: DbDep) -> schemas.TokenOut:
+def register(data: schemas.RegisterIn, db: DbDep, request: Request) -> schemas.TokenOut:
+    _enforce(ratelimit.register_by_ip, _client_ip(request))
     existing = db.execute(
         "SELECT id FROM users WHERE username = ?", (data.username,)
     ).fetchone()
@@ -226,7 +246,9 @@ def register(data: schemas.RegisterIn, db: DbDep) -> schemas.TokenOut:
 
 
 @app.post("/auth/login")
-def login(data: schemas.LoginIn, db: DbDep) -> schemas.TokenOut:
+def login(data: schemas.LoginIn, db: DbDep, request: Request) -> schemas.TokenOut:
+    _enforce(ratelimit.login_by_ip, _client_ip(request))
+    _enforce(ratelimit.login_by_username, data.username.lower())
     user = db.execute(
         "SELECT * FROM users WHERE username = ?", (data.username,)
     ).fetchone()
@@ -330,6 +352,19 @@ def delete_board(board_id: int, db: DbDep, user: UserDep) -> None:
     db.commit()
     # Live sockets get the news and are closed (see rooms.close_board).
     rooms.rooms.notify_board_deleted_sync(board_id)
+
+
+@app.post("/boards/{board_id}/ws-ticket")
+def ws_ticket(
+    board_id: int, db: DbDep, user: UserDep, payload: PayloadDep
+) -> schemas.WsTicketOut:
+    """Trade the Bearer JWT for a short-lived, single-use WebSocket
+    ticket for this board (members only; non-members get 404)."""
+    membership_or_404(db, board_id, user["id"])
+    ticket = security.tickets.issue(user["id"], board_id, int(payload["exp"]))
+    return schemas.WsTicketOut(
+        ticket=ticket, expires_in=security.WS_TICKET_TTL_SECONDS
+    )
 
 
 # --- Members --------------------------------------------------------------

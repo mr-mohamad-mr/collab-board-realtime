@@ -11,16 +11,26 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from contextlib import contextmanager
 
 import pytest
 from fastapi.websockets import WebSocketDisconnect
 
-from tests.conftest import auth_headers, create_item, make_board, register
+from app import security
+
+from tests.conftest import (
+    auth_headers,
+    create_item,
+    make_board,
+    register,
+    ws_ticket,
+    ws_url,
+)
 
 
-def _ws_url(board_id: int, token: str) -> str:
-    return f"/ws/boards/{board_id}?token={token}"
+def _ws_url(client, board_id: int, token: str) -> str:
+    return ws_url(client, board_id, token)
 
 
 class _Socket:
@@ -70,7 +80,7 @@ class _Socket:
 @contextmanager
 def _connect(client, board_id, token):
     """Open a socket and yield (socket, welcome message)."""
-    with client.websocket_connect(_ws_url(board_id, token)) as ws:
+    with client.websocket_connect(_ws_url(client, board_id, token)) as ws:
         sock = _Socket(ws)
         yield sock, sock.recv()
 
@@ -377,26 +387,92 @@ def test_viewer_can_join_but_not_edit(client):
             assert cws.recv()["type"] == "op"
 
 
-def test_nonmember_bad_token_and_missing_token_rejected(client):
-    alice, _bob, _carol, bid = _setup_board(client)
+def _assert_ws_closed_with(client, url, code):
+    with pytest.raises(WebSocketDisconnect) as exc, client.websocket_connect(url):
+        pass
+    assert exc.value.code == code
+
+
+def test_nonmember_bad_ticket_and_missing_ticket_rejected(client):
+    alice, bob, _carol, bid = _setup_board(client)
     outsider = register(client, "outsider")
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(_ws_url(bid, outsider["access_token"])):
-            pass
-    assert exc.value.code == 4404
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(_ws_url(bid, "garbage.token.here")):
-            pass
-    assert exc.value.code == 4401
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(f"/ws/boards/{bid}"):
-            pass
-    assert exc.value.code == 4401
-    # and a board that does not exist at all is the same 4404 (no leak)
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(_ws_url(9999, alice["access_token"])):
-            pass
-    assert exc.value.code == 4404
+    # a non-member cannot even get a ticket (404, existence not leaked)
+    resp = client.post(
+        f"/boards/{bid}/ws-ticket", headers=auth_headers(outsider["access_token"])
+    )
+    assert resp.status_code == 404
+    resp = client.post(
+        "/boards/9999/ws-ticket", headers=auth_headers(alice["access_token"])
+    )
+    assert resp.status_code == 404
+    resp = client.post(f"/boards/{bid}/ws-ticket")
+    assert resp.status_code == 401
+    _assert_ws_closed_with(client, f"/ws/boards/{bid}?ticket=garbage", 4401)
+    _assert_ws_closed_with(client, f"/ws/boards/{bid}", 4401)
+    # a member removed after getting a ticket is refused at connect (4404)
+    ticket = ws_ticket(client, bob["access_token"], bid)
+    resp = client.delete(
+        f"/boards/{bid}/members/{bob['user']['id']}",
+        headers=auth_headers(alice["access_token"]),
+    )
+    assert resp.status_code == 204
+    _assert_ws_closed_with(client, f"/ws/boards/{bid}?ticket={ticket}", 4404)
+
+
+# --- WS tickets / session expiry --------------------------------------------
+
+def test_long_lived_jwt_in_query_string_is_not_accepted(client):
+    alice, _bob, _carol, bid = _setup_board(client)
+    _assert_ws_closed_with(
+        client, f"/ws/boards/{bid}?token={alice['access_token']}", 4401
+    )
+    _assert_ws_closed_with(
+        client, f"/ws/boards/{bid}?ticket={alice['access_token']}", 4401
+    )
+
+
+def test_ws_ticket_is_single_use(client):
+    alice, _bob, _carol, bid = _setup_board(client)
+    ticket = ws_ticket(client, alice["access_token"], bid)
+    with client.websocket_connect(f"/ws/boards/{bid}?ticket={ticket}") as ws:
+        assert ws.receive_json()["type"] == "welcome"
+    _assert_ws_closed_with(client, f"/ws/boards/{bid}?ticket={ticket}", 4401)
+
+
+def test_ws_ticket_is_bound_to_its_board(client):
+    alice, _bob, _carol, bid = _setup_board(client)
+    other = make_board(client, alice["access_token"], title="Other")
+    ticket = ws_ticket(client, alice["access_token"], other["id"])
+    _assert_ws_closed_with(client, f"/ws/boards/{bid}?ticket={ticket}", 4401)
+
+
+def test_ws_ticket_expires(client, monkeypatch):
+    alice, _bob, _carol, bid = _setup_board(client)
+    resp = client.post(
+        f"/boards/{bid}/ws-ticket", headers=auth_headers(alice["access_token"])
+    )
+    assert resp.json()["expires_in"] == security.WS_TICKET_TTL_SECONDS
+    ticket = resp.json()["ticket"]
+    real_time = time.time
+    monkeypatch.setattr(
+        security.time, "time", lambda: real_time() + security.WS_TICKET_TTL_SECONDS + 1
+    )
+    _assert_ws_closed_with(client, f"/ws/boards/{bid}?ticket={ticket}", 4401)
+
+
+def test_open_socket_closed_when_session_expires(client, monkeypatch):
+    """The socket inherits the JWT's expiry: when it passes, the server
+    sends ``session_expired`` and closes with 4401 — even if idle."""
+    monkeypatch.setattr(security, "TOKEN_TTL_SECONDS", 2)
+    alice = register(client, "shortlived")
+    board = make_board(client, alice["access_token"])
+    with _connect(client, board["id"], alice["access_token"]) as (sock, welcome):
+        assert welcome["type"] == "welcome"
+        msg = sock.recv(timeout=6)
+        assert msg == {"type": "session_expired"}
+        with pytest.raises(WebSocketDisconnect) as exc:
+            sock.recv(timeout=5)
+        assert exc.value.code == 4401
 
 
 # --- Cursor / ping / malformed ----------------------------------------------

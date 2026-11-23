@@ -111,6 +111,11 @@
       },
 
       snapshot: function (boardId) { return request("/boards/" + boardId + "/snapshot"); },
+      /** Short-lived, single-use ticket for opening the board's WebSocket
+          (keeps the long-lived JWT out of URLs and server logs). */
+      wsTicket: function (boardId) {
+        return request("/boards/" + boardId + "/ws-ticket", { method: "POST" });
+      },
       listActivity: function (boardId, limit, beforeId) {
         var q = "?limit=" + (limit || 50);
         if (beforeId) { q += "&before_id=" + beforeId; }

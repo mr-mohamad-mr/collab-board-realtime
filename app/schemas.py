@@ -46,6 +46,11 @@ class TokenOut(BaseModel):
     user: UserOut
 
 
+class WsTicketOut(BaseModel):
+    ticket: str
+    expires_in: int  # seconds; the ticket is single-use
+
+
 # --- Boards ---------------------------------------------------------------
 
 class BoardCreate(BaseModel):

@@ -22,7 +22,8 @@ app/
                cursor pagination, 500-per-board retention (stage 4)
   rooms.py     in-memory board rooms: sockets + presence (stage 2)
   sync.py      WS op protocol, per-item conflict rule, rate limits
-  websocket.py WS /ws/boards/{id}?token=<jwt> (stage 2)
+  websocket.py WS /ws/boards/{id}?ticket=<single-use ticket>, session expiry
+  ratelimit.py in-memory sliding-window limits for login/register
   static/      vanilla-JS frontend (stage 3): index.html, css/app.css,
                js/api.js (REST client), js/sync.js (WS client),
                js/board.js (canvas view), js/app.js (view glue)
@@ -80,6 +81,7 @@ that item and is what conflict detection uses (see below).
 | POST / GET | `/boards/{id}/items` | editor+ / member |
 | PATCH / DELETE | `/boards/{id}/items/{item_id}` | editor+ |
 | GET | `/boards/{id}/snapshot` | member |
+| POST | `/boards/{id}/ws-ticket` | member |
 | GET | `/boards/{id}/activity?limit=&before_id=` | member |
 
 The activity feed is newest-first; `limit` is clamped to 1–100
@@ -89,18 +91,31 @@ you have). Auth is a `Bearer` JWT (`Authorization: Bearer <token>`),
 are looked up per request from `board_members`, so a role change
 takes effect immediately without re-issuing tokens.
 
+`/auth/login` and `/auth/register` are rate-limited in memory (login:
+20 attempts / min per IP and 10 / min per username; register: 10 / min
+per IP). Over the limit they return `429` with `Retry-After`. Behind a
+reverse proxy, run uvicorn with `--proxy-headers` so limits apply to
+the real client IP.
+
 ## WebSocket live sync (stage 2)
 
-Connect with the JWT as a query param (browsers cannot set headers
-on a WebSocket handshake):
+Browsers cannot set headers on a WebSocket handshake, and a JWT in a
+URL ends up in access and proxy logs for its whole 24 h life. So the
+client first trades its JWT (as a normal `Bearer` header) for a
+**short-lived, single-use ticket** bound to one board, then connects
+with it:
 
 ```
-WS /ws/boards/{board_id}?token=<jwt>
+POST /boards/{board_id}/ws-ticket   ->  {"ticket": "…", "expires_in": 30}
+WS   /ws/boards/{board_id}?ticket=<ticket>
 ```
 
-Auth is checked **before** the socket is accepted: a bad/missing
-token closes with `4401`, a non-member (or a board that does not
-exist — same code, so existence is never leaked) with `4404`.
+Auth is checked **before** the socket is accepted: a bad, missing,
+used, expired or other-board ticket closes with `4401`; a non-member
+(or a board that does not exist — same code, so existence is never
+leaked) with `4404`. The socket inherits the JWT's expiry: when the
+session ends the server sends `session_expired` and closes with
+`4401`, even if the socket is idle.
 
 **Client → server** (JSON text frames):
 
@@ -125,6 +140,7 @@ exist — same code, so existence is never leaked) with `4404`.
 | `member_removed` | You were removed from the board; the socket then closes (`4404`). |
 | `board_deleted` | The board was deleted; all sockets then close. |
 | `board_updated` | The board's title/description changed (new `revision`). |
+| `session_expired` | Your session (JWT) expired; the socket then closes (`4401`). Sign in again. |
 
 **Conflict rule (per item):**
 

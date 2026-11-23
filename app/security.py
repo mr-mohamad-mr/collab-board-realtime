@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -130,3 +131,62 @@ def decode_token(token: str) -> dict[str, Any]:
     if payload.get("exp", 0) < int(time.time()):
         raise AuthError("expired token")
     return payload
+
+
+# --- WebSocket tickets ----------------------------------------------------
+#
+# Browsers cannot set headers on a WebSocket handshake, and a JWT in the
+# query string ends up in access logs and proxy logs for its whole 24 h
+# life. Instead the client trades its JWT (sent as a normal Bearer
+# header) for a short-lived, single-use ticket bound to one board, and
+# connects with ``?ticket=``. A logged ticket is useless: it expires in
+# seconds and is consumed on first use.
+
+WS_TICKET_TTL_SECONDS = 30
+
+
+class TicketStore:
+    """In-memory, thread-safe store of single-use WebSocket tickets."""
+
+    def __init__(self) -> None:
+        self._tickets: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, user_id: int, board_id: int, session_exp: int) -> str:
+        """Mint a ticket; ``session_exp`` is the JWT's expiry, which the
+        socket inherits (it is closed when the session ends)."""
+        ticket = secrets.token_urlsafe(32)
+        now = time.time()
+        with self._lock:
+            for key in [k for k, v in self._tickets.items() if v["expires_at"] <= now]:
+                del self._tickets[key]
+            self._tickets[ticket] = {
+                "user_id": user_id,
+                "board_id": board_id,
+                "session_exp": session_exp,
+                "expires_at": now + WS_TICKET_TTL_SECONDS,
+            }
+        return ticket
+
+    def redeem(self, ticket: str, board_id: int) -> dict[str, Any]:
+        """Consume a ticket (single use). Raises ``AuthError`` when it is
+        unknown, already used, expired, or for another board."""
+        with self._lock:
+            entry = self._tickets.pop(ticket, None)
+        if entry is None:
+            raise AuthError("unknown or already used ticket")
+        now = time.time()
+        if entry["expires_at"] <= now:
+            raise AuthError("expired ticket")
+        if entry["board_id"] != board_id:
+            raise AuthError("ticket is for another board")
+        if entry["session_exp"] <= now:
+            raise AuthError("expired session")
+        return entry
+
+    def reset(self) -> None:
+        with self._lock:
+            self._tickets.clear()
+
+
+tickets = TicketStore()
