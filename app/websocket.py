@@ -103,16 +103,19 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
         return
 
     await websocket.accept()
-    presence = await rooms.rooms.join(board_id, websocket, user, role)
-    await websocket.send_json(
-        {
+    # From here on every message to this socket goes through its
+    # bounded outbound queue (rooms.send / close_socket), so a slow
+    # client never blocks this handler or the rest of the room.
+    await rooms.rooms.join(
+        board_id, websocket, user, role,
+        welcome={
             "type": "welcome",
             "board_id": board_id,
             "revision": revision,
             "role": role,
-            "presence": presence,
-        }
+        },
     )
+    send = rooms.rooms.send
 
     op_limiter = sync.RateLimiter(sync.MAX_OPS_PER_WINDOW, sync.OP_WINDOW_SECONDS)
     cursor_limiter = sync.RateLimiter(sync.MAX_CURSORS_PER_SECOND, 1.0)
@@ -127,20 +130,18 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                 await _close_expired(websocket)
                 break
             if len(text.encode("utf-8")) > sync.MAX_MESSAGE_BYTES:
-                await websocket.send_json(
-                    {"type": "error", "detail": "message too large"}
+                await rooms.rooms.close_socket(
+                    websocket, 1008, "message too large",
+                    message={"type": "error", "detail": "message too large"},
                 )
-                await websocket.close(code=1008, reason="message too large")
                 break
             try:
                 msg = sync.ClientMessage.model_validate_json(text)
             except (ValidationError, ValueError):
-                await websocket.send_json(
-                    {"type": "error", "detail": "malformed message"}
-                )
+                send(websocket, {"type": "error", "detail": "malformed message"})
                 continue
             if msg.type == "ping":
-                await websocket.send_json({"type": "pong"})
+                send(websocket, {"type": "pong"})
                 continue
             if msg.type == "cursor":
                 if cursor_limiter.allow():
@@ -158,21 +159,22 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                 continue
             # --- op ------------------------------------------------------
             if not op_limiter.allow():
-                await websocket.send_json(
-                    {
+                await rooms.rooms.close_socket(
+                    websocket, 1008, "rate limit",
+                    message={
                         "type": "error",
                         "op_id": msg.op_id,
                         "detail": "too many ops",
-                    }
+                    },
                 )
-                await websocket.close(code=1008, reason="rate limit")
                 break
             try:
                 result = await anyio.to_thread.run_sync(
                     _apply_op, db_path, board_id, user["id"], msg
                 )
             except sync.StaleOpError as exc:
-                await websocket.send_json(
+                send(
+                    websocket,
                     {
                         "type": "stale",
                         "op_id": msg.op_id,
@@ -186,20 +188,19 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                 )
                 continue
             except sync.NotMemberError:
-                await websocket.send_json(
-                    {
+                await rooms.rooms.close_socket(
+                    websocket, rooms.CLOSE_NOT_FOUND, "no longer a member",
+                    message={
                         "type": "error",
                         "op_id": msg.op_id,
                         "detail": "no longer a member of this board",
-                    }
-                )
-                await websocket.close(
-                    code=rooms.CLOSE_NOT_FOUND, reason="no longer a member"
+                    },
                 )
                 break
             except sync.OpError as exc:
-                await websocket.send_json(
-                    {"type": "error", "op_id": msg.op_id, "detail": exc.detail}
+                send(
+                    websocket,
+                    {"type": "error", "op_id": msg.op_id, "detail": exc.detail},
                 )
                 continue
             await rooms.rooms.broadcast(
@@ -230,10 +231,10 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
 
 
 async def _close_expired(websocket: WebSocket) -> None:
-    with contextlib.suppress(Exception):
-        await websocket.send_json({"type": "session_expired"})
-    with contextlib.suppress(Exception):
-        await websocket.close(code=rooms.CLOSE_UNAUTHORIZED, reason="session expired")
+    await rooms.rooms.close_socket(
+        websocket, rooms.CLOSE_UNAUTHORIZED, "session expired",
+        message={"type": "session_expired"},
+    )
 
 
 async def _expire_session(websocket: WebSocket, session_exp: int) -> None:

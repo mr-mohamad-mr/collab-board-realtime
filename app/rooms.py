@@ -1,8 +1,18 @@
-"""In-memory board rooms: live sockets + presence.
+"""In-memory board rooms: live sockets, presence and outbound queues.
 
 One room per board: the set of connected sockets and the presence
 list (one entry per connected user, with a connection count so a
 second tab from the same user does not double-announce them).
+
+Slow clients: every socket has its own bounded outbound queue drained
+by its own sender task, and each send has a timeout. A broadcast only
+enqueues — it never awaits a socket — so one slow or backpressured
+client can never delay ops and cursors for the rest of the room. A
+socket whose queue overflows, or whose send times out or fails, is
+dropped from the room and closed (code 1013, "try again later"); its
+client reconnects and resyncs from the snapshot. All messages to a
+socket (welcome, replies, broadcasts, close) go through its queue, so
+per-socket ordering is preserved.
 
 Single-process by design (one uvicorn worker). A multi-worker deploy
 would move this state to Redis pub/sub — see the README scaling note.
@@ -19,6 +29,7 @@ lifespan (``app/main.py``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from dataclasses import dataclass, field
 
@@ -27,6 +38,63 @@ from fastapi import WebSocket
 # Close codes (4000-4999 are application-defined per RFC 6455).
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_NOT_FOUND = 4404
+CLOSE_TRY_AGAIN_LATER = 1013  # RFC 6455: dropped for lagging behind
+
+# Slow-client guards.
+OUTBOX_MAX_MESSAGES = 256
+SEND_TIMEOUT_SECONDS = 5.0
+CLOSE_TIMEOUT_SECONDS = 2.0
+
+
+@dataclass
+class _Close:
+    code: int
+    reason: str = ""
+
+
+class Outbox:
+    """A socket's bounded outbound queue and the task that drains it."""
+
+    def __init__(self, ws: WebSocket, on_dead) -> None:
+        self.ws = ws
+        self._on_dead = on_dead
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=OUTBOX_MAX_MESSAGES)
+        self.task = asyncio.ensure_future(self._run())
+
+    def put(self, item: str | _Close) -> bool:
+        """Enqueue without waiting; False when the socket is lagging."""
+        try:
+            self.queue.put_nowait(item)
+        except asyncio.QueueFull:
+            return False
+        return True
+
+    async def _run(self) -> None:
+        while True:
+            item = await self.queue.get()
+            if isinstance(item, _Close):
+                await _close_quietly(self.ws, item.code, item.reason)
+                return
+            try:
+                await asyncio.wait_for(
+                    self.ws.send_text(item), timeout=SEND_TIMEOUT_SECONDS
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - timeout or dead socket: drop it
+                self._on_dead(self.ws)
+                return
+
+    def cancel(self) -> None:
+        if not self.task.done():
+            self.task.cancel()
+
+
+async def _close_quietly(ws: WebSocket, code: int, reason: str = "") -> None:
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(
+            ws.close(code=code, reason=reason), timeout=CLOSE_TIMEOUT_SECONDS
+        )
 
 
 @dataclass
@@ -57,6 +125,7 @@ class BoardRoom:
 class RoomManager:
     def __init__(self) -> None:
         self._rooms: dict[int, BoardRoom] = {}
+        self._outboxes: dict[WebSocket, Outbox] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -65,6 +134,10 @@ class RoomManager:
 
     def reset(self) -> None:
         """Drop all rooms (tests only — each test gets a fresh DB)."""
+        for outbox in self._outboxes.values():
+            with contextlib.suppress(RuntimeError):
+                outbox.cancel()
+        self._outboxes.clear()
         self._rooms.clear()
 
     # -- state helpers (loop thread only) ---------------------------------
@@ -78,18 +151,79 @@ class RoomManager:
             return []
         return [entry.public() for entry in room.presence.values()]
 
+    def _detach(self, ws: WebSocket) -> None:
+        """Remove a socket from every room's delivery set (presence is
+        left to ``leave``, which the socket's handler always runs)."""
+        for room in self._rooms.values():
+            room.sockets.discard(ws)
+            room.socket_user.pop(ws, None)
+
+    def _drop_lagging(self, ws: WebSocket) -> None:
+        """A socket fell behind (queue full, send timeout or error):
+        stop delivering to it and close it so its client resyncs."""
+        self._detach(ws)
+        outbox = self._outboxes.pop(ws, None)
+        if outbox is not None:
+            outbox.cancel()
+        asyncio.ensure_future(
+            _close_quietly(ws, CLOSE_TRY_AGAIN_LATER, "client too slow")
+        )
+
+    def _enqueue(self, ws: WebSocket, payload: str) -> None:
+        outbox = self._outboxes.get(ws)
+        if outbox is None:
+            return
+        if not outbox.put(payload):
+            self._drop_lagging(ws)
+
+    # -- per-socket sends (loop thread only) ------------------------------
+
+    def send(self, ws: WebSocket, message: dict) -> None:
+        """Queue one message for one socket (never blocks)."""
+        self._enqueue(ws, json.dumps(message))
+
+    async def close_socket(
+        self, ws: WebSocket, code: int, reason: str = "", message: dict | None = None
+    ) -> None:
+        """Flush what is queued (plus an optional last ``message``), then
+        close. Waits for the flush, bounded by the send/close timeouts."""
+        self._detach(ws)
+        outbox = self._outboxes.pop(ws, None)
+        if outbox is None:
+            if message is not None:
+                with contextlib.suppress(Exception):
+                    await ws.send_text(json.dumps(message))
+            await _close_quietly(ws, code, reason)
+            return
+        if message is not None:
+            outbox.put(json.dumps(message))
+        if not outbox.put(_Close(code, reason)):
+            outbox.cancel()
+            await _close_quietly(ws, code, reason)
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(
+                asyncio.shield(outbox.task),
+                timeout=SEND_TIMEOUT_SECONDS + CLOSE_TIMEOUT_SECONDS,
+            )
+        outbox.cancel()
+
     # -- join / leave (called from the async WebSocket handler) -----------
 
     async def join(
-        self, board_id: int, ws: WebSocket, user: dict, role: str
+        self, board_id: int, ws: WebSocket, user: dict, role: str,
+        welcome: dict | None = None,
     ) -> list[dict]:
         """Register a socket; returns the current presence list.
 
+        ``welcome`` (if given) is queued first, with the presence list
+        added, so it is always the first message the socket receives.
         Broadcasts a ``presence`` join event to the other members only
         when this is the user's first connection to the board (a second
         tab does not re-announce them).
         """
         room = self._room(board_id)
+        self._outboxes[ws] = Outbox(ws, self._drop_lagging)
         room.sockets.add(ws)
         room.socket_user[ws] = user["id"]
         entry = room.presence.get(user["id"])
@@ -103,6 +237,9 @@ class RoomManager:
             )
             room.presence[user["id"]] = entry
         entry.connections += 1
+        presence = self.presence_list(board_id)
+        if welcome is not None:
+            self.send(ws, {**welcome, "presence": presence})
         if newly_present:
             await self.broadcast(
                 board_id,
@@ -110,13 +247,16 @@ class RoomManager:
                     "type": "presence",
                     "event": "join",
                     "user": entry.public(),
-                    "presence": self.presence_list(board_id),
+                    "presence": presence,
                 },
                 exclude=ws,
             )
-        return self.presence_list(board_id)
+        return presence
 
     async def leave(self, board_id: int, ws: WebSocket, user: dict) -> None:
+        outbox = self._outboxes.pop(ws, None)
+        if outbox is not None:
+            outbox.cancel()
         room = self._rooms.get(board_id)
         if room is None:
             return
@@ -144,52 +284,41 @@ class RoomManager:
     async def broadcast(
         self, board_id: int, message: dict, exclude: WebSocket | None = None
     ) -> None:
-        """Send a JSON message to every socket in the room.
+        """Queue a JSON message for every socket in the room.
 
-        Best-effort per socket: a dead socket is dropped, never allowed
-        to break delivery to the rest of the room.
+        Never awaits a socket: each socket's own sender task delivers
+        it, so a slow client cannot stall the room. A socket that is
+        lagging (queue full) is dropped here; one whose send times out
+        or fails is dropped by its sender task.
         """
         room = self._rooms.get(board_id)
         if room is None:
             return
         payload = json.dumps(message)
-        dead: list[WebSocket] = []
         for ws in list(room.sockets):
-            if ws is exclude:
-                continue
-            try:
-                await ws.send_text(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            room.sockets.discard(ws)
-            room.socket_user.pop(ws, None)
+            if ws is not exclude:
+                self._enqueue(ws, payload)
 
     async def send_to_user(self, board_id: int, user_id: int, message: dict) -> None:
-        """Send a JSON message to all of one user's sockets in a room."""
+        """Queue a JSON message for all of one user's sockets in a room."""
         room = self._rooms.get(board_id)
         if room is None:
             return
         payload = json.dumps(message)
         for ws in list(room.sockets):
             if room.socket_user.get(ws) == user_id:
-                try:
-                    await ws.send_text(payload)
-                except Exception:
-                    room.sockets.discard(ws)
-                    room.socket_user.pop(ws, None)
+                self._enqueue(ws, payload)
 
     async def close_user_sockets(
         self, board_id: int, user_id: int, message: dict, code: int
     ) -> None:
         """Tell one user's sockets why they are going, then close them.
 
-        The sockets leave the room BEFORE anything is sent: every
-        send here awaits (yielding the loop), so a broadcast scheduled
-        after this one — e.g. the stage-4 activity entry for the
-        removal — could otherwise interleave and deliver a message to
-        a socket that is about to close. Dropping them from the room
-        first makes that impossible.
+        The sockets leave the room's delivery set BEFORE anything is
+        queued, so a broadcast scheduled after this one — e.g. the
+        activity entry for the removal — can never reach a socket that
+        is about to close. The goodbye message and the close go through
+        each socket's own queue, after whatever it already had queued.
         """
         room = self._rooms.get(board_id)
         if room is None:
@@ -203,38 +332,25 @@ class RoomManager:
             room.socket_user.pop(ws, None)
         payload = json.dumps(message)
         for ws in targets:
-            try:
-                await ws.send_text(payload)
-            except Exception:
-                pass
-        for ws in targets:
-            try:
-                await ws.close(code=code)
-            except Exception:
-                pass
+            self._enqueue_then_close(ws, payload, code)
 
     async def close_board(self, board_id: int, message: dict) -> None:
         """Tell every socket in the room the board is gone, close them,
-        and drop the room.
-
-        The room is dropped first, for the same reason as
-        ``close_user_sockets``: a later-scheduled broadcast (e.g. the
-        stage-4 activity entry) must not deliver to closing sockets.
-        """
+        and drop the room (dropped first, for the same reason as
+        ``close_user_sockets``)."""
         room = self._rooms.pop(board_id, None)
         if room is None:
             return
         payload = json.dumps(message)
         for ws in list(room.sockets):
-            try:
-                await ws.send_text(payload)
-            except Exception:
-                pass
-        for ws in list(room.sockets):
-            try:
-                await ws.close(code=1000, reason="board deleted")
-            except Exception:
-                pass
+            self._enqueue_then_close(ws, payload, 1000, "board deleted")
+
+    def _enqueue_then_close(
+        self, ws: WebSocket, payload: str, code: int, reason: str = ""
+    ) -> None:
+        outbox = self._outboxes.get(ws)
+        if outbox is None or not (outbox.put(payload) and outbox.put(_Close(code, reason))):
+            self._drop_lagging(ws)
 
     # -- sync wrappers (called from sync REST handlers) --------------------
 

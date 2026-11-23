@@ -20,7 +20,8 @@ app/
   schemas.py   Pydantic models incl. canvas geometry validation
   activity.py  feed recording (same transaction as the mutation),
                cursor pagination, 500-per-board retention (stage 4)
-  rooms.py     in-memory board rooms: sockets + presence (stage 2)
+  rooms.py     in-memory board rooms: sockets, presence, per-socket
+               bounded outbound queues (slow clients are dropped)
   sync.py      WS op protocol, per-item conflict rule, rate limits
   websocket.py WS /ws/boards/{id}?ticket=<single-use ticket>, session expiry
   ratelimit.py in-memory sliding-window limits for login/register
@@ -166,6 +167,14 @@ only ops with a higher revision.
 Viewers can join and watch, but their ops are rejected. Rooms are
 in-memory and single-process by design — a multi-worker deploy
 would move room state to Redis pub/sub.
+
+**Slow clients:** every socket has its own bounded outbound queue
+(256 messages) drained by its own sender task, with a 5 s timeout per
+send. Broadcasting only enqueues, so one slow or stalled client can
+never delay ops or cursors for the rest of the room. A socket whose
+queue overflows or whose send times out is dropped and closed with
+`1013` (try again later); its client reconnects and resyncs from the
+snapshot.
 
 ## Frontend (stage 3)
 
