@@ -1,7 +1,8 @@
 /* Collab Board — WebSocket sync client.
-   Talks the stage-2 wire protocol (see README): op messages with a
-   base_revision, stale-op resync via the snapshot endpoint, presence
-   and live cursors. The server is the source of truth: a local op is
+   Talks the wire protocol in the README: op messages, per-item
+   versions for conflict detection (an update/delete carries the
+   item's base_version; creates never conflict), presence and live
+   cursors. The server is the source of truth: a local op is
    only "done" when its broadcast echo (matched on op_id) comes back.
 
    Reconnect: on an unexpected close it retries with exponential
@@ -12,7 +13,7 @@
 
    Callbacks (all optional, set via `on`):
      welcome({revision, role, presence})   op({revision, by, op})
-     stale({op_id, current_revision})      error({op_id, detail})
+     stale({op_id, item, current_version}) error({op_id, detail})
      presence({event, user, presence})     cursor({user_id, username, x, y})
      roleChanged(role)                     memberRemoved()
      boardDeleted()                        boardUpdated({revision, board})
@@ -33,6 +34,7 @@
     var ws = null;
     var token = null;
     var revision = 0;
+    var versions = {};              // item_id -> latest known item version
     var role = null;
     var presence = [];
     var connected = false;
@@ -77,9 +79,21 @@
       return api.snapshot(boardId).then(function (snap) {
         revision = snap.board.revision;
         role = snap.board.role;
+        versions = {};
+        (snap.items || []).forEach(trackItem);
         emit("resync", snap);
         return snap;
       });
+    }
+
+    function trackItem(item) {
+      if (item && item.id != null && item.version != null) { versions[item.id] = item.version; }
+    }
+
+    function trackOp(op) {
+      if (!op) { return; }
+      if (op.kind === "delete") { delete versions[op.item_id]; }
+      else { trackItem(op.item); }
     }
 
     function flushQueue() {
@@ -91,13 +105,17 @@
     function sendOpNow(entry) {
       if (!ws || ws.readyState !== 1) { queued.push(entry); return; }
       pending[entry.op_id] = entry;
-      ws.send(JSON.stringify({
-        type: "op", op_id: entry.op_id, base_revision: revision, op: entry.op,
-      }));
+      var op = entry.op;
+      if (op.kind === "update" || op.kind === "delete") {
+        // Conflicts are per item: send the version this edit is based on.
+        op = Object.assign({}, op, { base_version: versions[op.item_id] || 0 });
+      }
+      ws.send(JSON.stringify({ type: "op", op_id: entry.op_id, op: op }));
     }
 
     /** Send an op; resolves when the broadcast echo confirms it.
-        On `stale` the client resyncs and retries once automatically. */
+        On `stale` (someone else edited the same item first) the client
+        rebases on the item the server sent back and retries once. */
     function sendOp(op) {
       return new Promise(function (resolve, reject) {
         sendOpNow({ op_id: uid(), op: op, resolve: resolve, reject: reject, retries: 0 });
@@ -128,24 +146,24 @@
           // The sender matches on op_id; everyone (incl. the sender)
           // applies the op and moves to the new revision.
           revision = msg.revision;
+          trackOp(msg.op);
           var entry = msg.op_id && pending[msg.op_id];
           if (entry) { delete pending[msg.op_id]; entry.resolve(msg); }
           emit("op", msg);
           break;
         case "stale": {
           var stale = msg.op_id && pending[msg.op_id];
+          if (msg.item) { trackItem(msg.item); }
+          emit("stale", msg);
           if (stale) {
             delete pending[msg.op_id];
-            if (stale.retries < 1) {
+            if (stale.retries < 1 && msg.item) {
               stale.retries += 1;
-              resync().then(function () { sendOpNow(stale); }, function () {
-                stale.reject(new Error("resync failed after stale op"));
-              });
+              sendOpNow(stale);   // rebased: picks up the item's new version
             } else {
-              stale.reject(new Error("op rejected as stale (revision " + msg.current_revision + ")"));
+              stale.reject(new Error("edit rejected: item changed (version " + msg.current_version + ")"));
             }
           }
-          emit("stale", msg);
           break;
         }
         case "error": {

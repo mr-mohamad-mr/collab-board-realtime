@@ -431,7 +431,12 @@
         renderPresence(w.presence);
       },
       op: applyRemoteOp,
-      stale: function () { toast("Your edit raced with another — resynced and retried.", "warn"); },
+      stale: function (m) {
+        // Someone edited the same item first: show their version, then
+        // the sync client retries our edit on top of it once.
+        if (m.item && boardView) { boardView.applyOp({ kind: "update", item: m.item }); }
+        toast("Someone else edited that item first — your change was reapplied on top.", "warn");
+      },
       error: function (m) { toast(m.detail || "Sync error", "error"); },
       presence: function (m) { renderPresence(m.presence); },
       cursor: function (m) {

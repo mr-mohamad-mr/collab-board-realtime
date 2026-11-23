@@ -7,11 +7,13 @@ drives it with real ``websockets`` clients (not TestClient):
 2. both connect; welcome + presence join verified
 3. alice creates an item over WS -> bob receives the op broadcast
    (stage 4: each also receives the live ``activity`` entry)
-4. bob sends a stale op (old base_revision) -> gets ``stale``
+4. bob creates an item from an outdated view -> accepted (creates never
+   conflict); alice moves item 1, then bob edits item 1 from the old
+   version -> gets ``stale`` with the current item
 5. bob sends a cursor -> alice receives it
 6. alice creates an item over REST -> bob receives the op broadcast
 7. bob disconnects -> alice receives a presence leave
-8. snapshot revision matches the op count
+8. snapshot revision matches the op count (4)
 
 Usage: .venv/bin/python scripts/ws_smoke.py   (exit 0 = all checks pass)
 """
@@ -117,7 +119,7 @@ async def main() -> int:
                 print("PASS welcome + presence join")
 
                 await aws.send(json.dumps({
-                    "type": "op", "op_id": "smoke-1", "base_revision": 0,
+                    "type": "op", "op_id": "smoke-1",
                     "op": {"kind": "create", "item": item},
                 }))
                 echo = await _recv(aws)
@@ -134,12 +136,35 @@ async def main() -> int:
                 print("PASS live activity broadcast after WS op")
 
                 await bws.send(json.dumps({
-                    "type": "op", "op_id": "smoke-2", "base_revision": 0,
+                    "type": "op", "op_id": "smoke-2",
                     "op": {"kind": "create", "item": {**item, "text": "Late"}},
                 }))
+                late = await _recv(bws)
+                assert late["type"] == "op" and late["revision"] == 2, late
+                assert (await _recv(aws))["op_id"] == "smoke-2"
+                await _recv(aws)  # activity
+                await _recv(bws)  # activity
+                print("PASS create from an outdated view still applies (no conflict)")
+
+                await aws.send(json.dumps({
+                    "type": "op", "op_id": "smoke-3",
+                    "op": {"kind": "update", "item_id": 1, "base_version": 1,
+                           "patch": {"x": 300}},
+                }))
+                moved = await _recv(aws)
+                assert moved["op"]["item"]["version"] == 2, moved
+                assert (await _recv(bws))["op_id"] == "smoke-3"
+                await _recv(aws)  # activity
+                await _recv(bws)  # activity
+                await bws.send(json.dumps({
+                    "type": "op", "op_id": "smoke-4",
+                    "op": {"kind": "update", "item_id": 1, "base_version": 1,
+                           "patch": {"x": 999}},
+                }))
                 stale = await _recv(bws)
-                assert stale["type"] == "stale" and stale["current_revision"] == 1
-                print("PASS stale op rejected with current_revision 1")
+                assert stale["type"] == "stale" and stale["current_version"] == 2, stale
+                assert stale["item"]["x"] == 300, stale
+                print("PASS same-item stale edit rejected with the current item")
 
                 await bws.send(json.dumps({"type": "cursor", "x": 50, "y": 60}))
                 cur = await _recv(aws)
@@ -152,9 +177,9 @@ async def main() -> int:
                 )
                 assert r.status_code == 201, r.text
                 rest_op = await _recv(bws)
-                assert rest_op["type"] == "op" and rest_op["revision"] == 2
+                assert rest_op["type"] == "op" and rest_op["revision"] == 4
                 assert rest_op["op_id"].startswith("rest-")
-                print("PASS REST create broadcast to live WS clients (revision 2)")
+                print("PASS REST create broadcast to live WS clients (revision 4)")
 
             # bob's socket closed on context exit -> alice should see a leave
             async with ws_connect(
@@ -170,9 +195,9 @@ async def main() -> int:
                 headers={"Authorization": f"Bearer {alice['access_token']}"},
             )
             snap = r.json()
-            assert snap["board"]["revision"] == 2, snap
-            assert len(snap["items"]) == 2, snap
-            print("PASS snapshot revision 2, 2 items — resync contract holds")
+            assert snap["board"]["revision"] == 4, snap
+            assert len(snap["items"]) == 3, snap
+            print("PASS snapshot revision 4, 3 items — resync contract holds")
         print("SMOKE OK")
         return 0
     finally:

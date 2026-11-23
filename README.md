@@ -21,7 +21,7 @@ app/
   activity.py  feed recording (same transaction as the mutation),
                cursor pagination, 500-per-board retention (stage 4)
   rooms.py     in-memory board rooms: sockets + presence (stage 2)
-  sync.py      WS op protocol, stale-op conflict rule, rate limits
+  sync.py      WS op protocol, per-item conflict rule, rate limits
   websocket.py WS /ws/boards/{id}?token=<jwt> (stage 2)
   static/      vanilla-JS frontend (stage 3): index.html, css/app.css,
                js/api.js (REST client), js/sync.js (WS client),
@@ -43,7 +43,7 @@ Dockerfile, docker-compose.yml, .dockerignore  (stage 4)
   `owner` (exactly one, the creator), `editor`, `viewer`.
 - `items` — canvas objects: `note` / `rect` / `text` / `circle` with
   `x, y, w, h` (clamped to a 0–10,000 canvas), text, `#rrggbb` color,
-  `z` order, creator.
+  `z` order, creator, and a per-item `version` used for conflict checks.
 - `activity` — one row per board mutation: actor, kind
   (`board_created` / `board_updated` / `member_added` /
   `member_role_changed` / `member_removed` / `item_created` /
@@ -59,11 +59,12 @@ never 403, so board existence is not leaked):
 - Membership changes and board deletion need `owner`.
 - The owner can never be demoted or removed.
 
-**The `revision` counter** is the foundation of stage 2: it bumps on
-every board/item mutation, and `GET /boards/{id}/snapshot` returns the
-full board state at one revision — a client that reconnects fetches the
-snapshot and then applies only newer ops, so it can never miss an edit
-or apply one twice.
+**Two counters.** The board `revision` bumps on every board/item
+mutation and orders snapshots: `GET /boards/{id}/snapshot` returns the
+full board state at one revision, so a client that reconnects fetches
+the snapshot and then applies only newer ops — it can never miss an
+edit or apply one twice. Each item's `version` bumps on every edit of
+that item and is what conflict detection uses (see below).
 
 ## API
 
@@ -105,7 +106,7 @@ exist — same code, so existence is never leaked) with `4404`.
 
 | Message | Meaning |
 | --- | --- |
-| `{"type":"op","op_id":"…","base_revision":N,"op":{…}}` | Apply an op. `op` is `{"kind":"create","item":{…}}`, `{"kind":"update","item_id":7,"patch":{…}}` or `{"kind":"delete","item_id":7}`. |
+| `{"type":"op","op_id":"…","op":{…}}` | Apply an op. `op` is `{"kind":"create","item":{…}}`, `{"kind":"update","item_id":7,"base_version":3,"patch":{…}}` or `{"kind":"delete","item_id":7,"base_version":3}`. `base_version` is the item version the edit is based on. |
 | `{"type":"cursor","x":123.5,"y":456}` | Ephemeral pointer position, relayed to the other members, never stored. |
 | `{"type":"ping"}` | → `{"type":"pong"}` |
 
@@ -114,9 +115,9 @@ exist — same code, so existence is never leaked) with `4404`.
 | Message | Meaning |
 | --- | --- |
 | `welcome` | On join: `board_id`, current `revision`, your `role`, full `presence` list. |
-| `op` | A committed op, broadcast to the whole room **including the sender** (match on `op_id`); carries the new `revision` and `by` (the author). |
+| `op` | A committed op, broadcast to the whole room **including the sender** (match on `op_id`); carries the new board `revision`, `by` (the author), and for create/update the item with its new `version`. |
 | `activity` | (stage 4) The feed entry recorded with the just-committed op or REST mutation — same entry `GET /boards/{id}/activity` returns, so a client that missed it refetches. |
-| `stale` | Your `base_revision` is behind the board. Resync via `GET /boards/{id}/snapshot` and retry — nothing was overwritten. |
+| `stale` | Someone else edited the same item first: your `base_version` is behind. The reply carries the current `item` (and `current_version`); rebase on it and retry — nothing was overwritten. |
 | `error` | Validation/permission failure (`op_id` echoed when known); the socket stays open. |
 | `presence` | `join`/`leave` event + the full presence list. A second tab from the same user does not re-announce them. |
 | `cursor` | Another member's pointer (`user_id`, `username`, `x`, `y`). |
@@ -125,13 +126,19 @@ exist — same code, so existence is never leaked) with `4404`.
 | `board_deleted` | The board was deleted; all sockets then close. |
 | `board_updated` | The board's title/description changed (new `revision`). |
 
-**Conflict rule:** an op applies only when its `base_revision`
-equals the board's current revision. The first op at a revision
-wins and bumps it; every concurrent op at the same base revision is
-rejected as `stale`. REST mutations (item create/update/delete)
-broadcast the same `op` message (`op_id` tagged `rest-*`), so REST
-and WS clients stay in sync — and a client that missed any change
-is caught by the stale-op check on its next op.
+**Conflict rule (per item):**
+
+- Creates never conflict.
+- An update or delete applies only when its `base_version` equals the
+  item's current `version`, and bumps it. A concurrent edit of the
+  **same** item from the old version is rejected as `stale`.
+- Edits of **different** items never conflict, however many people
+  are editing — the board revision moving on is not a conflict.
+
+The check-and-bump is one conditional `UPDATE … WHERE version = ?`,
+so it is atomic. REST mutations broadcast the same `op` message
+(`op_id` tagged `rest-*`) and also bump the item version, so a live
+client holding an old version cannot blindly overwrite a REST edit.
 
 **Reconnect flow:** fetch `GET /boards/{id}/snapshot` (full state at
 one revision), open the socket, compare the `welcome` revision with
@@ -167,9 +174,10 @@ browser windows (two users) to see live editing.
   ("Alice added a note", "Bob changed Carol's role to editor"),
   newest first, with a "Load older activity" button; new entries
   appear live as they happen.
-- **Sync safety:** ops carry the board's `base_revision`; if your op
-  races with another member's, the client resyncs from the snapshot
-  and retries once automatically. A dropped connection reconnects
+- **Sync safety:** edits carry the item's `base_version`; if your edit
+  races with another member's edit of the same item, the client shows
+  their version and reapplies your change on top once, automatically.
+  Edits to different items never block each other. A dropped connection reconnects
   with backoff and resyncs — no edit is lost or applied twice.
 
 ## Run

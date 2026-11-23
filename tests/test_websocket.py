@@ -1,7 +1,7 @@
 """Stage 2 tests: WebSocket live sync, presence, conflict handling.
 
 Covers the full protocol: join/welcome + presence, op broadcast
-(including the sender echo), revision-based stale-op rejection,
+(including the sender echo), per-item stale-edit rejection,
 viewer read-only enforcement, auth/close codes, cursor relay,
 REST->WS broadcast, reconnect resync, role-change/kick/delete
 notifications, and malformed-message resilience.
@@ -92,9 +92,11 @@ def _setup_board(client):
     return alice, bob, carol, bid
 
 
-def _op(op_id, base_revision, kind, **kwargs):
+def _op(op_id, kind, **kwargs):
+    """Build an op message. Update/delete pass ``base_version`` (the
+    item version the edit is based on) in kwargs; creates need none."""
     payload = {"kind": kind, **kwargs}
-    return {"type": "op", "op_id": op_id, "base_revision": base_revision, "op": payload}
+    return {"type": "op", "op_id": op_id, "op": payload}
 
 
 _CREATE = {
@@ -155,7 +157,7 @@ def test_op_broadcast_and_echo(client):
         with _connect(client, bid, bob["access_token"]) as (bws, _w2):
             join = aws.recv()  # bob's join event lands before any op
             assert join["type"] == "presence" and join["event"] == "join"
-            aws.send_json(_op("op-1", 0, "create", item=_CREATE))
+            aws.send_json(_op("op-1", "create", item=_CREATE))
             # sender gets the echo, the other member gets the broadcast
             echo = aws.recv()
             broadcast = bws.recv()
@@ -182,17 +184,21 @@ def test_op_broadcast_and_echo(client):
 def test_op_update_and_delete(client):
     alice, _bob, _carol, bid = _setup_board(client)
     with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        aws.send_json(_op("op-1", 0, "create", item=_CREATE))
+        aws.send_json(_op("op-1", "create", item=_CREATE))
         assert aws.recv()["revision"] == 1
         _expect_activity(aws, "item_created")
-        aws.send_json(_op("op-2", 1, "update", item_id=1, patch={"x": 300, "text": "Moved"}))
+        aws.send_json(_op(
+            "op-2", "update", item_id=1, base_version=1,
+            patch={"x": 300, "text": "Moved"},
+        ))
         upd = aws.recv()
         assert upd["revision"] == 2
+        assert upd["op"]["item"]["version"] == 2
         assert upd["op"]["kind"] == "update"
         assert upd["op"]["item"]["x"] == 300
         assert upd["op"]["item"]["text"] == "Moved"
         _expect_activity(aws, "item_updated")
-        aws.send_json(_op("op-3", 2, "delete", item_id=1))
+        aws.send_json(_op("op-3", "delete", item_id=1, base_version=2))
         dele = aws.recv()
         assert dele["revision"] == 3
         assert dele["op"] == {"kind": "delete", "item_id": 1}
@@ -200,62 +206,156 @@ def test_op_update_and_delete(client):
 
 
 def test_stale_op_rejected_and_nothing_broadcast(client):
+    """A stale edit of the SAME item is rejected, nothing is broadcast
+    and the DB keeps the winning edit; the stale reply carries the
+    current item so the client can rebase and retry."""
     alice, bob, _carol, bid = _setup_board(client)
-    with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, bob["access_token"]) as (bws, _w2):
-            join = aws.recv()  # bob's join event lands before any op
-            assert join["type"] == "presence" and join["event"] == "join"
-            aws.send_json(_op("op-1", 0, "create", item=_CREATE))
-            assert aws.recv()["revision"] == 1
-            assert bws.recv()["revision"] == 1
-            _expect_activity(aws, "item_created")
-            _expect_activity(bws, "item_created")
-            # bob's op is based on the old revision 0 -> stale
-            bws.send_json(_op("op-2", 0, "create", item={**_CREATE, "text": "Late"}))
-            stale = bws.recv()
-            assert stale["type"] == "stale"
-            assert stale["op_id"] == "op-2"
-            assert stale["current_revision"] == 1
-            # nobody else heard about it, and the DB is unchanged
-            aws.assert_no_message()
-            snap = client.get(
-                f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
-            )
-            assert len(snap.json()["items"]) == 1
-            assert snap.json()["items"][0]["text"] == "Hello"
-            # retry on the fresh revision works
-            bws.send_json(_op("op-3", 1, "create", item={**_CREATE, "text": "Fresh"}))
-            ok = bws.recv()
-            assert ok["type"] == "op" and ok["revision"] == 2
-            assert aws.recv()["op"]["item"]["text"] == "Fresh"
+    with _connect(client, bid, alice["access_token"]) as (aws, _w), \
+            _connect(client, bid, bob["access_token"]) as (bws, _w2):
+        join = aws.recv()  # bob's join event lands before any op
+        assert join["type"] == "presence" and join["event"] == "join"
+        aws.send_json(_op("op-1", "create", item=_CREATE))
+        created = aws.recv()
+        assert created["op"]["item"]["version"] == 1
+        assert bws.recv()["revision"] == 1
+        _expect_activity(aws, "item_created")
+        _expect_activity(bws, "item_created")
+        # alice moves the note: version 1 -> 2
+        aws.send_json(_op("op-2", "update", item_id=1, base_version=1, patch={"x": 111}))
+        assert aws.recv()["op"]["item"]["version"] == 2
+        assert bws.recv()["op"]["item"]["x"] == 111
+        _expect_activity(aws, "item_updated")
+        _expect_activity(bws, "item_updated")
+        # bob's edit is still based on version 1 -> stale
+        bws.send_json(_op("op-3", "update", item_id=1, base_version=1, patch={"x": 222}))
+        stale = bws.recv()
+        assert stale["type"] == "stale"
+        assert stale["op_id"] == "op-3"
+        assert stale["item_id"] == 1
+        assert stale["current_version"] == 2
+        assert stale["current_revision"] == 2
+        assert stale["item"]["x"] == 111
+        # nobody else heard about it, and the DB is unchanged
+        aws.assert_no_message()
+        snap = client.get(
+            f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
+        )
+        assert snap.json()["items"][0]["x"] == 111
+        assert snap.json()["items"][0]["version"] == 2
+        # a stale delete is rejected the same way
+        bws.send_json(_op("op-4", "delete", item_id=1, base_version=1))
+        assert bws.recv()["type"] == "stale"
+        # retry rebased on the current version works
+        bws.send_json(_op("op-5", "update", item_id=1, base_version=2, patch={"x": 222}))
+        ok = bws.recv()
+        assert ok["type"] == "op" and ok["op"]["item"]["version"] == 3
+        assert aws.recv()["op"]["item"]["x"] == 222
 
 
-def test_concurrent_same_revision_op_loses(client):
-    """Two ops at the same base revision: first wins, second is stale."""
+def test_creates_never_conflict(client):
+    """Creates carry no base and are never rejected as stale, even when
+    the sender has not seen the other member's latest ops."""
     alice, bob, _carol, bid = _setup_board(client)
+    with _connect(client, bid, alice["access_token"]) as (aws, _w), \
+            _connect(client, bid, bob["access_token"]) as (bws, _w2):
+        aws.recv()  # bob's join
+        aws.send_json(_op("op-1", "create", item=_CREATE))
+        # an old client may still send its (outdated) base_revision: ignored
+        bws.send_json({**_op("op-2", "create", item={**_CREATE, "text": "Late"}),
+                       "base_revision": 0})
+        seen = []
+        for _ in range(4):
+            msg = aws.recv()
+            if msg["type"] == "op":
+                seen.append(msg["op"]["item"]["text"])
+        assert sorted(seen) == ["Hello", "Late"]
+        snap = client.get(
+            f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
+        )
+        assert snap.json()["board"]["revision"] == 2
+        assert len(snap.json()["items"]) == 2
+
+
+def test_concurrent_edits_on_different_items_both_apply(client):
+    """Two members edit different items from the same starting state:
+    both edits apply (the board revision moving is not a conflict)."""
+    alice, bob, _carol, bid = _setup_board(client)
+    first = create_item(client, alice["access_token"], bid, text="A").json()
+    second = create_item(client, alice["access_token"], bid, text="B").json()
+    with _connect(client, bid, alice["access_token"]) as (aws, _w), \
+            _connect(client, bid, bob["access_token"]) as (bws, _w2):
+        aws.recv()  # bob's join
+        # both edits are based on the state both clients loaded (v1 each)
+        aws.send_json(_op("op-a", "update", item_id=first["id"], base_version=1,
+                          patch={"x": 500}))
+        bws.send_json(_op("op-b", "update", item_id=second["id"], base_version=1,
+                          patch={"y": 700}))
+        replies = {}
+        for sock in (aws, bws):
+            for _ in range(4):
+                msg = sock.recv()
+                assert msg["type"] in {"op", "activity"}, msg
+                if msg["type"] == "op":
+                    replies.setdefault(msg["op_id"], msg)
+        assert set(replies) == {"op-a", "op-b"}
+        snap = client.get(
+            f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
+        )
+        by_id = {i["id"]: i for i in snap.json()["items"]}
+        assert by_id[first["id"]]["x"] == 500
+        assert by_id[second["id"]]["y"] == 700
+        assert snap.json()["board"]["revision"] == 4
+
+
+def test_concurrent_same_item_edit_loses(client):
+    """Two edits of the same item from the same version: first wins,
+    second is stale."""
+    alice, bob, _carol, bid = _setup_board(client)
+    item = create_item(client, alice["access_token"], bid).json()
+    assert item["version"] == 1
+    with _connect(client, bid, alice["access_token"]) as (aws, _w), \
+            _connect(client, bid, bob["access_token"]) as (bws, _w2):
+        aws.recv()  # bob's join
+        aws.send_json(_op("op-2", "update", item_id=item["id"], base_version=1,
+                          patch={"x": 111}))
+        assert aws.recv()["op"]["item"]["version"] == 2
+        assert bws.recv()["op"]["item"]["x"] == 111
+        _expect_activity(aws, "item_updated")
+        _expect_activity(bws, "item_updated")
+        bws.send_json(_op("op-3", "update", item_id=item["id"], base_version=1,
+                          patch={"x": 222}))
+        stale = bws.recv()
+        assert stale["type"] == "stale"
+        assert stale["current_version"] == 2
+        snap = client.get(
+            f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
+        )
+        assert snap.json()["items"][0]["x"] == 111
+
+
+def test_rest_edit_makes_live_edit_stale(client):
+    """A REST edit bumps the item version, so a live client still
+    holding the old version cannot overwrite it blindly."""
+    alice, bob, _carol, bid = _setup_board(client)
+    item = create_item(client, alice["access_token"], bid).json()
+    resp = client.patch(
+        f"/boards/{bid}/items/{item['id']}", json={"text": "REST"},
+        headers=auth_headers(alice["access_token"]),
+    )
+    assert resp.json()["version"] == 2
+    with _connect(client, bid, bob["access_token"]) as (bws, _w):
+        bws.send_json(_op("op-1", "update", item_id=item["id"], base_version=1,
+                          patch={"text": "WS"}))
+        assert bws.recv()["type"] == "stale"
+
+
+def test_update_without_base_version_is_rejected(client):
+    alice, _bob, _carol, bid = _setup_board(client)
+    item = create_item(client, alice["access_token"], bid).json()
     with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, bob["access_token"]) as (bws, _w2):
-            join = aws.recv()  # bob's join event lands before any op
-            assert join["type"] == "presence" and join["event"] == "join"
-            aws.send_json(_op("op-1", 0, "create", item=_CREATE))
-            assert aws.recv()["revision"] == 1
-            assert bws.recv()["revision"] == 1
-            _expect_activity(aws, "item_created")
-            _expect_activity(bws, "item_created")
-            # both now race from revision 1; alice's lands first
-            aws.send_json(_op("op-2", 1, "update", item_id=1, patch={"x": 111}))
-            assert aws.recv()["revision"] == 2
-            assert bws.recv()["revision"] == 2
-            _expect_activity(aws, "item_updated")
-            _expect_activity(bws, "item_updated")
-            bws.send_json(_op("op-3", 1, "update", item_id=1, patch={"x": 222}))
-            stale = bws.recv()
-            assert stale["type"] == "stale"
-            assert stale["current_revision"] == 2
-            snap = client.get(
-                f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
-            )
-            assert snap.json()["items"][0]["x"] == 111
+        aws.send_json(_op("op-1", "update", item_id=item["id"], patch={"x": 1}))
+        err = aws.recv()
+        assert err["type"] == "error"
 
 
 # --- Permissions ------------------------------------------------------------
@@ -267,13 +367,13 @@ def test_viewer_can_join_but_not_edit(client):
             assert welcome["role"] == "viewer"
             join = aws.recv()  # carol's join event lands before any op
             assert join["type"] == "presence" and join["event"] == "join"
-            cws.send_json(_op("op-1", 0, "create", item=_CREATE))
+            cws.send_json(_op("op-1", "create", item=_CREATE))
             err = cws.recv()
             assert err["type"] == "error"
             assert "viewer" in err["detail"]
             aws.assert_no_message()
             # the viewer still receives other members' ops
-            aws.send_json(_op("op-2", 0, "create", item=_CREATE))
+            aws.send_json(_op("op-2", "create", item=_CREATE))
             assert cws.recv()["type"] == "op"
 
 
@@ -376,7 +476,7 @@ def test_rest_update_and_delete_broadcast(client):
 def test_reconnect_gets_fresh_revision_and_snapshot(client):
     alice, bob, _carol, bid = _setup_board(client)
     with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        aws.send_json(_op("op-1", 0, "create", item=_CREATE))
+        aws.send_json(_op("op-1", "create", item=_CREATE))
         assert aws.recv()["revision"] == 1
     # bob joins late: welcome already carries revision 1, and the
     # snapshot endpoint agrees — the resync contract holds.
@@ -405,7 +505,7 @@ def test_role_change_notified_and_enforced(client):
         assert notice["role"] == "viewer"
         _expect_activity(bws, "member_role_changed")
         # the demotion takes effect immediately on the live socket
-        bws.send_json(_op("op-1", 0, "create", item=_CREATE))
+        bws.send_json(_op("op-1", "create", item=_CREATE))
         err = bws.recv()
         assert err["type"] == "error"
         assert "viewer" in err["detail"]

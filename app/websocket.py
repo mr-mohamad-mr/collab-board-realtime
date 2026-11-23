@@ -16,8 +16,8 @@ After accept the handler loops on incoming frames:
 - ``op`` -> applied via ``sync.apply_op`` in a worker thread (fresh
   connection per op, mirroring the REST one-connection-per-request
   rule), then broadcast to the whole room including the sender.
-  Stale ops get a ``stale`` reply with the current revision; the
-  client resyncs via ``GET /boards/{id}/snapshot`` and retries.
+  A stale edit of an item gets a ``stale`` reply carrying that
+  item's current state; the client rebases and retries.
 
 DB work never runs on the event loop thread: every op/authorize call
 goes through ``anyio.to_thread.run_sync`` with a connection opened
@@ -157,8 +157,12 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                     {
                         "type": "stale",
                         "op_id": msg.op_id,
+                        "item_id": exc.item["id"],
+                        "current_version": exc.current_version,
                         "current_revision": exc.current_revision,
-                        "hint": "resync via GET /boards/{board_id}/snapshot",
+                        "item": exc.item,
+                        "hint": "another edit to this item landed first;"
+                        " rebase on 'item' and retry",
                     }
                 )
                 continue

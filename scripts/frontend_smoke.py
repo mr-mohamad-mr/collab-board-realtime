@@ -129,7 +129,7 @@ def main() -> int:
                 welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
                 assert welcome["type"] == "welcome" and welcome["revision"] == 1
                 await ws.send(json.dumps({
-                    "type": "op", "op_id": "smoke-1", "base_revision": 1,
+                    "type": "op", "op_id": "smoke-1",
                     "op": {"kind": "create", "item": {
                         "type": "rect", "x": 400, "y": 100, "w": 200, "h": 120,
                         "text": "", "color": "#8ecae6", "z": 0,

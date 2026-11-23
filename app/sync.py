@@ -3,9 +3,11 @@
 Wire protocol (JSON text frames; the full contract is in the README):
 
 Client -> server:
-- ``{"type": "op", "op_id": "<client id>", "base_revision": N,
-  "op": {"kind": "create", "item": {...}} | {"kind": "update",
-  "item_id": 7, "patch": {...}} | {"kind": "delete", "item_id": 7}}``
+- ``{"type": "op", "op_id": "<client id>", "op": {"kind": "create",
+  "item": {...}} | {"kind": "update", "item_id": 7, "base_version": 3,
+  "patch": {...}} | {"kind": "delete", "item_id": 7, "base_version": 3}}``
+  (``base_revision`` is still accepted for older clients but is no
+  longer used for conflict checks)
 - ``{"type": "cursor", "x": 123.5, "y": 456.0}`` — ephemeral, not stored
 - ``{"type": "ping"}``
 
@@ -13,22 +15,31 @@ Server -> client:
 - ``welcome`` (on join: current revision + role + presence list)
 - ``op`` (a committed op, broadcast to the whole room including the
   sender — the sender matches on ``op_id``; ``revision`` is the new
-  board revision after the op)
-- ``stale`` (the op's ``base_revision`` is behind the board: the
-  client must resync via ``GET /boards/{id}/snapshot`` and retry)
+  board revision after the op, and created/updated items carry their
+  new ``version``)
+- ``stale`` (the edit's ``base_version`` is behind that item's
+  current version: the reply carries the current ``item`` so the
+  client can rebase and retry without a full resync)
 - ``error`` (validation / permission failure; the socket stays open)
 - ``presence`` (join/leave + full presence list)
 - ``cursor`` (another member's pointer, relayed, never stored)
 - ``pong`` | ``role_changed`` | ``member_removed`` | ``board_deleted``
-  | ``board_updated``
+  | ``board_updated`` | ``session_expired``
 
-Conflict rule (the stage-1 design): an op is applied only when its
-``base_revision`` equals the board's current revision. The first op
-at a revision wins and bumps the revision; every concurrent op at the
-same base revision is rejected as stale. Nothing is ever silently
-overwritten — a rejected client resyncs and retries on the fresh
-state. SQLite serialises the writes, so the check-and-bump is atomic
-inside one connection/transaction.
+Conflict rule: conflicts are detected per item, not per board.
+
+- Creates never conflict.
+- An update or delete applies only when its ``base_version`` equals
+  the item's current ``version``; it bumps the version. A concurrent
+  edit of the same item based on the old version is rejected as
+  ``stale``; nothing is ever silently overwritten.
+- Edits of *different* items never conflict, however many people are
+  editing at once.
+
+The check-and-bump is a single conditional ``UPDATE ... WHERE version
+= ?`` (or ``DELETE``), so it is atomic even with several connections.
+The board ``revision`` still bumps on every mutation and orders
+snapshots and broadcasts.
 """
 
 from __future__ import annotations
@@ -44,7 +55,7 @@ from . import activity, database, schemas
 
 EDIT_ROLES = {"owner", "editor"}
 
-# Abuse guards (websocket_security skill: rate limiting + size cap).
+# Abuse guards: rate limiting + message size cap.
 MAX_MESSAGE_BYTES = 64_000
 MAX_OPS_PER_WINDOW = 30
 OP_WINDOW_SECONDS = 10.0
@@ -64,10 +75,14 @@ class NotMemberError(OpError):
 
 
 class StaleOpError(OpError):
-    """The op's base_revision is behind the board's current revision."""
+    """The edit's base_version is behind the item's current version."""
 
-    def __init__(self, current_revision: int) -> None:
-        super().__init__(f"stale base_revision; current revision is {current_revision}")
+    def __init__(self, item: dict, current_revision: int) -> None:
+        super().__init__(
+            f"stale base_version; item {item['id']} is at version {item['version']}"
+        )
+        self.item = item
+        self.current_version = item["version"]
         self.current_revision = current_revision
 
 
@@ -77,16 +92,19 @@ class OpPayload(BaseModel):
     kind: Literal["create", "update", "delete"]
     item: schemas.ItemCreate | None = None
     item_id: int | None = None
+    base_version: int | None = None
     patch: schemas.ItemUpdate | None = None
 
     @model_validator(mode="after")
-    def _fields_for_kind(self) -> "OpPayload":
+    def _fields_for_kind(self) -> OpPayload:
         if self.kind == "create" and self.item is None:
             raise ValueError("create op needs 'item'")
         if self.kind == "update" and (self.item_id is None or self.patch is None):
             raise ValueError("update op needs 'item_id' and 'patch'")
         if self.kind == "delete" and self.item_id is None:
             raise ValueError("delete op needs 'item_id'")
+        if self.kind in ("update", "delete") and self.base_version is None:
+            raise ValueError(f"{self.kind} op needs 'base_version'")
         return self
 
 
@@ -99,10 +117,10 @@ class ClientMessage(BaseModel):
     y: float | None = None
 
     @model_validator(mode="after")
-    def _fields_for_type(self) -> "ClientMessage":
+    def _fields_for_type(self) -> ClientMessage:
         if self.type == "op":
-            if self.op is None or self.base_revision is None:
-                raise ValueError("op message needs 'op' and 'base_revision'")
+            if self.op is None:
+                raise ValueError("op message needs 'op'")
             if not self.op_id:
                 raise ValueError("op message needs 'op_id'")
         if self.type == "cursor":
@@ -144,8 +162,6 @@ def apply_op(
     ).fetchone()
     if board is None:
         raise OpError("board not found")
-    if msg.base_revision != board["revision"]:
-        raise StaleOpError(board["revision"])
 
     op = msg.op
     assert op is not None  # validated by ClientMessage
@@ -182,21 +198,21 @@ def apply_op(
 
     if op.kind == "update":
         assert op.item_id is not None and op.patch is not None
-        row = conn.execute(
-            "SELECT * FROM items WHERE id = ? AND board_id = ?",
-            (op.item_id, board_id),
-        ).fetchone()
-        if row is None:
-            raise OpError("item not found")
         patch = op.patch.model_dump(exclude_unset=True)
         if not patch:
             raise OpError("empty patch")
         sets = ", ".join(f"{key} = ?" for key in patch)
-        conn.execute(
-            f"UPDATE items SET {sets}, updated_at = datetime('now')"
-            " WHERE id = ? AND board_id = ?",
-            (*patch.values(), op.item_id, board_id),
+        cur = conn.execute(
+            f"UPDATE items SET {sets}, version = version + 1,"
+            " updated_at = datetime('now')"
+            " WHERE id = ? AND board_id = ? AND version = ?",
+            (*patch.values(), op.item_id, board_id, op.base_version),
         )
+        if cur.rowcount == 0:
+            _raise_missing_or_stale(conn, board_id, op.item_id)
+        row = conn.execute(
+            "SELECT * FROM items WHERE id = ?", (op.item_id,)
+        ).fetchone()
         revision = database.bump_revision(conn, board_id)
         entry = activity.record(
             conn, board_id, user_id, "item_updated",
@@ -208,9 +224,6 @@ def apply_op(
             revision=revision,
         )
         conn.commit()
-        row = conn.execute(
-            "SELECT * FROM items WHERE id = ?", (op.item_id,)
-        ).fetchone()
         return {
             "revision": revision,
             "op": {"kind": "update", "item": dict(row)},
@@ -223,9 +236,12 @@ def apply_op(
         "SELECT * FROM items WHERE id = ? AND board_id = ?",
         (op.item_id, board_id),
     ).fetchone()
-    if row is None:
-        raise OpError("item not found")
-    conn.execute("DELETE FROM items WHERE id = ?", (op.item_id,))
+    cur = conn.execute(
+        "DELETE FROM items WHERE id = ? AND board_id = ? AND version = ?",
+        (op.item_id, board_id, op.base_version),
+    )
+    if cur.rowcount == 0:
+        _raise_missing_or_stale(conn, board_id, op.item_id)
     revision = database.bump_revision(conn, board_id)
     entry = activity.record(
         conn, board_id, user_id, "item_deleted",
@@ -238,6 +254,23 @@ def apply_op(
         "op": {"kind": "delete", "item_id": op.item_id},
         "activity": entry,
     }
+
+
+def _raise_missing_or_stale(
+    conn: sqlite3.Connection, board_id: int, item_id: int
+) -> None:
+    """A conditional write matched no row: the item is gone (error) or
+    someone else changed it first (stale, with the current item)."""
+    conn.rollback()
+    row = conn.execute(
+        "SELECT * FROM items WHERE id = ? AND board_id = ?", (item_id, board_id)
+    ).fetchone()
+    if row is None:
+        raise OpError("item not found")
+    board = conn.execute(
+        "SELECT revision FROM boards WHERE id = ?", (board_id,)
+    ).fetchone()
+    raise StaleOpError(dict(row), board["revision"])
 
 
 # --- Rate limiting --------------------------------------------------------

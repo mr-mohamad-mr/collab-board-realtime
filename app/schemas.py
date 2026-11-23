@@ -133,6 +133,7 @@ class ItemOut(BaseModel):
     text: str
     color: str
     z: int
+    version: int  # per-item version: bumps on every update (conflict check)
     created_by: int
     created_at: str
     updated_at: str

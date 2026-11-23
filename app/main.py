@@ -165,8 +165,9 @@ def _broadcast_op(
     The payload matches the WebSocket ``op`` message (``op_id`` is
     tagged ``rest-*`` so a client that also sent the change over REST
     can tell it apart from its own WS ops). A WS client that missed
-    the broadcast still stays consistent: its next op carries a stale
-    ``base_revision`` and is rejected until it resyncs.
+    the broadcast still stays consistent: its next edit of the same
+    item carries a stale ``base_version`` and is rejected until it
+    picks up the current item.
     """
     rooms.rooms.broadcast_sync(
         board_id,
@@ -533,9 +534,11 @@ def update_item(
     if not patch:
         return item_out(item)
     sets = ", ".join(f"{key} = ?" for key in patch)
+    # REST edits are last-writer-wins but still bump the item version,
+    # so a live client holding the old version gets a ``stale`` reply.
     db.execute(
-        f"UPDATE items SET {sets}, updated_at = datetime('now')"
-        " WHERE id = ? AND board_id = ?",
+        f"UPDATE items SET {sets}, version = version + 1,"
+        " updated_at = datetime('now') WHERE id = ? AND board_id = ?",
         (*patch.values(), item_id, board_id),
     )
     revision = database.bump_revision(db, board_id)

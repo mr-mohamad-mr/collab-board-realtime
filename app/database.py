@@ -12,10 +12,13 @@ security, so the application check IS the isolation boundary. Board-first
 composite indexes keep those checks fast.
 
 ``boards.revision`` is a monotonic counter bumped on every mutation of
-the board or its items. Stage 2 (live sync) uses it as the ordering
-primitive: clients send the revision their edit is based on, and the
-server rejects stale edits so conflicts are detected, never silently
-overwritten.
+the board or its items: it orders snapshots and broadcasts, so a client
+that resyncs knows which ops it has already seen.
+
+``items.version`` is a per-item counter bumped on every update of that
+item. Live edits carry the version they were based on and the server
+rejects only a stale edit of the *same* item, so people editing
+different items never block each other (see ``app/sync.py``).
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ CREATE TABLE IF NOT EXISTS items (
     text TEXT NOT NULL DEFAULT '',
     color TEXT NOT NULL DEFAULT '#ffd166',
     z INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
     created_by INTEGER NOT NULL REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -100,7 +104,18 @@ def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Additive migrations for databases created by older versions."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(items)")}
+    if "version" not in columns:
+        conn.execute(
+            "ALTER TABLE items ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
+        )
+        conn.commit()
 
 
 def bump_revision(conn: sqlite3.Connection, board_id: int) -> int:

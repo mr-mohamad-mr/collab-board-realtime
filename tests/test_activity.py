@@ -227,7 +227,7 @@ def test_ws_op_records_activity_and_broadcasts(client):
         with _connect(client, bid, bob["access_token"]) as (bws, _bw):
             join = aws.recv()  # bob's presence join
             assert join["type"] == "presence"
-            bws.send_json(_op("op-1", 0, "create", item=_CREATE))
+            bws.send_json(_op("op-1", "create", item=_CREATE))
             op_msg = bws.recv()
             assert op_msg["type"] == "op" and op_msg["revision"] == 1
             activity_msg = bws.recv()
