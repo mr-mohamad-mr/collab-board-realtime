@@ -1,17 +1,13 @@
-"""Collab Board — real-time collaborative boards (flagship 2, stage 1).
+"""Collab Board — real-time collaborative boards.
 
-Stage 1 scope: architecture + FastAPI backend core — JWT auth, boards
-with role-based membership (owner/editor/viewer), canvas items with
-geometry validation, and a monotonic per-board ``revision`` counter
-that stage 2's WebSocket sync will use for op ordering and conflict
-detection.
+REST API: JWT auth, boards with role-based membership
+(owner/editor/viewer), canvas items with geometry validation, a
+per-board ``revision`` counter and per-item versions used by the
+WebSocket sync (``app/websocket.py``, ``app/sync.py``).
 
-Stage 3: ``GET /`` serves the vanilla-JS app shell and ``/static/*``
-its CSS/JS assets (auth, boards list, canvas board UI, member
-management); the API itself is unchanged.
-
-Stage 4: activity feed — every board mutation records an entry in
-the same transaction (``app/activity.py``) and broadcasts it live;
+``GET /`` serves the vanilla-JS app shell and ``/static/*`` its CSS/JS
+assets. Every board mutation records an activity entry in the same
+transaction (``app/activity.py``) and broadcasts it live;
 ``GET /boards/{id}/activity`` serves the paginated feed.
 
 Access rules, enforced on every endpoint:

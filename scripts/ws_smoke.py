@@ -36,6 +36,10 @@ from websockets.asyncio.client import connect as ws_connect
 
 PORT = 8142
 BASE = f"http://127.0.0.1:{PORT}"
+# Talk to the local server directly: never through HTTP(S)_PROXY from
+# the environment (CI runners and sandboxes often set one, and a proxy
+# cannot reach 127.0.0.1).
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -43,7 +47,7 @@ def _wait_health(timeout: float = 20.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(f"{BASE}/health", timeout=2) as resp:
+            with _NO_PROXY_OPENER.open(f"{BASE}/health", timeout=2) as resp:
                 if resp.status == 200:
                     return
         except Exception:
@@ -51,8 +55,8 @@ def _wait_health(timeout: float = 20.0) -> None:
     raise RuntimeError("server did not become healthy")
 
 
-async def _recv(ws, timeout: float = 5.0) -> dict:
-    return json.loads(await asyncio.wait_for(ws.recv(), timeout))
+async def _recv(ws, wait: float = 5.0) -> dict:
+    return json.loads(await asyncio.wait_for(ws.recv(), wait))
 
 
 async def main() -> int:
@@ -69,8 +73,8 @@ async def main() -> int:
     )
     try:
         _wait_health()
-        # trust_env=False: the sandbox proxy env vars break localhost
-        # URLs (same quirk scripts/seed_demo.py works around).
+        # trust_env=False: ignore HTTP(S)_PROXY so localhost is reached
+        # directly (same as scripts/seed_demo.py).
         async with httpx.AsyncClient(base_url=BASE, trust_env=False) as http:
             async def _reg(username):
                 r = await http.post(
@@ -89,7 +93,8 @@ async def main() -> int:
                 assert r.status_code == 200, r.text
                 return ws_connect(
                     f"ws://127.0.0.1:{PORT}/ws/boards/{board}"
-                    f"?ticket={r.json()['ticket']}"
+                    f"?ticket={r.json()['ticket']}",
+                    proxy=None,  # never route localhost through a proxy
                 )
 
             alice = await _reg("alice")

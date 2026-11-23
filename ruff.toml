@@ -1,0 +1,13 @@
+target-version = "py312"
+line-length = 100
+extend-exclude = [".venv"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "BLE", "S110"]
+# en dashes and arrows in prose/docstrings are intentional
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[lint.per-file-ignores]
+# smoke scripts start a local server and poll it; a blind except while
+# waiting for /health is intended
+"scripts/*" = ["BLE001", "S110", "ASYNC220"]

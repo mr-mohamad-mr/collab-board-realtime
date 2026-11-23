@@ -1,4 +1,4 @@
-# Collab Board — single-container image (stage 4).
+# Collab Board — single-container image.
 # The app is single-process by design (in-memory rooms + SQLite), so
 # one service is the whole stack; scaling past one replica would need
 # Redis pub/sub for rooms (see README "Scaling").

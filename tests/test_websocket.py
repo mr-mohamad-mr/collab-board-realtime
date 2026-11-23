@@ -18,7 +18,6 @@ import pytest
 from fastapi.websockets import WebSocketDisconnect
 
 from app import security
-
 from tests.conftest import (
     auth_headers,
     create_item,
@@ -134,7 +133,7 @@ def test_join_welcome_and_presence(client):
         assert welcome["revision"] == 0
         assert welcome["role"] == "owner"
         assert [p["username"] for p in welcome["presence"]] == ["alice"]
-        with _connect(client, bid, bob["access_token"]) as (bws, bwelcome):
+        with _connect(client, bid, bob["access_token"]) as (_bws, bwelcome):
             assert bwelcome["role"] == "editor"
             assert {p["username"] for p in bwelcome["presence"]} == {"alice", "bob"}
             join = aws.recv()
@@ -155,7 +154,7 @@ def test_second_tab_does_not_reannounce(client):
     with _connect(client, bid, alice["access_token"]) as (aws, _w):
         with _connect(client, bid, alice["access_token"]) as (_aws2, welcome2):
             assert [p["username"] for p in welcome2["presence"]] == ["alice"]
-        # no second join event for the same user
+        # no second join (or leave) event for the same user
         aws.assert_no_message()
 
 
@@ -163,32 +162,34 @@ def test_second_tab_does_not_reannounce(client):
 
 def test_op_broadcast_and_echo(client):
     alice, bob, _carol, bid = _setup_board(client)
-    with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, bob["access_token"]) as (bws, _w2):
-            join = aws.recv()  # bob's join event lands before any op
-            assert join["type"] == "presence" and join["event"] == "join"
-            aws.send_json(_op("op-1", "create", item=_CREATE))
-            # sender gets the echo, the other member gets the broadcast
-            echo = aws.recv()
-            broadcast = bws.recv()
-            assert echo == broadcast
-            assert echo["type"] == "op"
-            assert echo["op_id"] == "op-1"
-            assert echo["revision"] == 1
-            assert echo["by"]["username"] == "alice"
-            assert echo["op"]["kind"] == "create"
-            assert echo["op"]["item"]["text"] == "Hello"
-            assert echo["op"]["item"]["id"] == 1
-            # stage 4: the committed op also broadcasts a feed entry
-            _expect_activity(aws, "item_created")
-            _expect_activity(bws, "item_created")
-            # the item is really in the DB
-            snap = client.get(
-                f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
-            )
-            assert snap.status_code == 200
-            assert snap.json()["board"]["revision"] == 1
-            assert len(snap.json()["items"]) == 1
+    with (
+        _connect(client, bid, alice["access_token"]) as (aws, _w),
+        _connect(client, bid, bob["access_token"]) as (bws, _w2),
+    ):
+        join = aws.recv()  # bob's join event lands before any op
+        assert join["type"] == "presence" and join["event"] == "join"
+        aws.send_json(_op("op-1", "create", item=_CREATE))
+        # sender gets the echo, the other member gets the broadcast
+        echo = aws.recv()
+        broadcast = bws.recv()
+        assert echo == broadcast
+        assert echo["type"] == "op"
+        assert echo["op_id"] == "op-1"
+        assert echo["revision"] == 1
+        assert echo["by"]["username"] == "alice"
+        assert echo["op"]["kind"] == "create"
+        assert echo["op"]["item"]["text"] == "Hello"
+        assert echo["op"]["item"]["id"] == 1
+        # stage 4: the committed op also broadcasts a feed entry
+        _expect_activity(aws, "item_created")
+        _expect_activity(bws, "item_created")
+        # the item is really in the DB
+        snap = client.get(
+            f"/boards/{bid}/snapshot", headers=auth_headers(alice["access_token"])
+        )
+        assert snap.status_code == 200
+        assert snap.json()["board"]["revision"] == 1
+        assert len(snap.json()["items"]) == 1
 
 
 def test_op_update_and_delete(client):
@@ -372,19 +373,21 @@ def test_update_without_base_version_is_rejected(client):
 
 def test_viewer_can_join_but_not_edit(client):
     alice, _bob, carol, bid = _setup_board(client)
-    with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, carol["access_token"]) as (cws, welcome):
-            assert welcome["role"] == "viewer"
-            join = aws.recv()  # carol's join event lands before any op
-            assert join["type"] == "presence" and join["event"] == "join"
-            cws.send_json(_op("op-1", "create", item=_CREATE))
-            err = cws.recv()
-            assert err["type"] == "error"
-            assert "viewer" in err["detail"]
-            aws.assert_no_message()
-            # the viewer still receives other members' ops
-            aws.send_json(_op("op-2", "create", item=_CREATE))
-            assert cws.recv()["type"] == "op"
+    with (
+        _connect(client, bid, alice["access_token"]) as (aws, _w),
+        _connect(client, bid, carol["access_token"]) as (cws, welcome),
+    ):
+        assert welcome["role"] == "viewer"
+        join = aws.recv()  # carol's join event lands before any op
+        assert join["type"] == "presence" and join["event"] == "join"
+        cws.send_json(_op("op-1", "create", item=_CREATE))
+        err = cws.recv()
+        assert err["type"] == "error"
+        assert "viewer" in err["detail"]
+        aws.assert_no_message()
+        # the viewer still receives other members' ops
+        aws.send_json(_op("op-2", "create", item=_CREATE))
+        assert cws.recv()["type"] == "op"
 
 
 def _assert_ws_closed_with(client, url, code):
@@ -479,17 +482,19 @@ def test_open_socket_closed_when_session_expires(client, monkeypatch):
 
 def test_cursor_relayed_to_others_only(client):
     alice, bob, _carol, bid = _setup_board(client)
-    with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, bob["access_token"]) as (bws, _w2):
-            join = aws.recv()  # bob's join event lands before any cursor
-            assert join["type"] == "presence" and join["event"] == "join"
-            aws.send_json({"type": "cursor", "x": 123.5, "y": 456.0})
-            cur = bws.recv()
-            assert cur["type"] == "cursor"
-            assert cur["user_id"] == 1
-            assert cur["username"] == "alice"
-            assert cur["x"] == 123.5 and cur["y"] == 456.0
-            aws.assert_no_message()  # never echoed back to the sender
+    with (
+        _connect(client, bid, alice["access_token"]) as (aws, _w),
+        _connect(client, bid, bob["access_token"]) as (bws, _w2),
+    ):
+        join = aws.recv()  # bob's join event lands before any cursor
+        assert join["type"] == "presence" and join["event"] == "join"
+        aws.send_json({"type": "cursor", "x": 123.5, "y": 456.0})
+        cur = bws.recv()
+        assert cur["type"] == "cursor"
+        assert cur["user_id"] == 1
+        assert cur["username"] == "alice"
+        assert cur["x"] == 123.5 and cur["y"] == 456.0
+        aws.assert_no_message()  # never echoed back to the sender
 
 
 def test_ping_pong_and_malformed_message(client):
@@ -603,17 +608,19 @@ def test_member_removed_kicks_socket(client):
 
 def test_board_delete_closes_sockets(client):
     alice, bob, _carol, bid = _setup_board(client)
-    with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, bob["access_token"]) as (bws, _w2):
-            join = aws.recv()  # bob's join event lands before the delete
-            assert join["type"] == "presence" and join["event"] == "join"
-            resp = client.delete(
-                f"/boards/{bid}", headers=auth_headers(alice["access_token"])
-            )
-            assert resp.status_code == 204, resp.text
-            assert aws.recv()["type"] == "board_deleted"
-            assert bws.recv()["type"] == "board_deleted"
-            with pytest.raises(WebSocketDisconnect):
-                aws.recv()
-            with pytest.raises(WebSocketDisconnect):
-                bws.recv()
+    with (
+        _connect(client, bid, alice["access_token"]) as (aws, _w),
+        _connect(client, bid, bob["access_token"]) as (bws, _w2),
+    ):
+        join = aws.recv()  # bob's join event lands before the delete
+        assert join["type"] == "presence" and join["event"] == "join"
+        resp = client.delete(
+            f"/boards/{bid}", headers=auth_headers(alice["access_token"])
+        )
+        assert resp.status_code == 204, resp.text
+        assert aws.recv()["type"] == "board_deleted"
+        assert bws.recv()["type"] == "board_deleted"
+        with pytest.raises(WebSocketDisconnect):
+            aws.recv()
+        with pytest.raises(WebSocketDisconnect):
+            bws.recv()

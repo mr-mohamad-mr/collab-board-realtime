@@ -1,7 +1,6 @@
-/* Collab Board — frontend styles (stage 3).
+/* Collab Board — frontend styles.
    No build step, no external assets: one stylesheet for the app shell,
-   boards list and the board view. Same palette as flagship 1 so the
-   two apps feel like one family. */
+   boards list and the board view. */
 
 :root {
   --bg: #f6f7f9;

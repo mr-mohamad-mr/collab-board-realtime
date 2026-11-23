@@ -127,6 +127,8 @@ class RoomManager:
         self._rooms: dict[int, BoardRoom] = {}
         self._outboxes: dict[WebSocket, Outbox] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
+        # strong refs to fire-and-forget close tasks (asyncio keeps weak ones)
+        self._background: set[asyncio.Future] = set()
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Installed by the app lifespan; the loop room work runs on."""
@@ -165,9 +167,11 @@ class RoomManager:
         outbox = self._outboxes.pop(ws, None)
         if outbox is not None:
             outbox.cancel()
-        asyncio.ensure_future(
+        task = asyncio.ensure_future(
             _close_quietly(ws, CLOSE_TRY_AGAIN_LATER, "client too slow")
         )
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     def _enqueue(self, ws: WebSocket, payload: str) -> None:
         outbox = self._outboxes.get(ws)

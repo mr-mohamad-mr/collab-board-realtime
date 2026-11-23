@@ -13,11 +13,11 @@ import os
 # the production guard spawn their own subprocess with a clean env).
 os.environ.setdefault("COLLAB_ENV", "dev")
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
+import pytest
+from fastapi.testclient import TestClient
 
-from app import database, ratelimit, rooms, security  # noqa: E402
-from app.main import app, get_db  # noqa: E402
+from app import database, ratelimit, rooms, security
+from app.main import app, get_db
 
 
 @pytest.fixture()

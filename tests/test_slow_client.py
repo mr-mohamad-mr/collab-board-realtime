@@ -44,8 +44,8 @@ class BrokenSocket(FastSocket):
         raise RuntimeError("connection reset")
 
 
-async def _settle(predicate, timeout: float = 3.0) -> None:
-    deadline = time.monotonic() + timeout
+async def _settle(predicate, wait: float = 3.0) -> None:
+    deadline = time.monotonic() + wait
     while not predicate():
         if time.monotonic() > deadline:
             raise AssertionError("condition not reached in time")

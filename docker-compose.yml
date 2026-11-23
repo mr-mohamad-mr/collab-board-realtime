@@ -1,10 +1,10 @@
-# Collab Board — local run (stage 4).
+# Collab Board — local run.
 # One service: the FastAPI app (in-memory rooms + SQLite, so a single
 # replica). Board data persists in the named volume `collab-data`.
 #
 #   docker compose up --build
 #   # open http://localhost:8000  (or $COLLAB_PORT)
-#   docker compose exec api python scripts/seed_demo.py
+#   python scripts/seed_demo.py --base-url http://127.0.0.1:8000   # from the host
 #   docker compose down        # keeps data; `down -v` wipes it
 #
 # COLLAB_SECRET is REQUIRED (compose refuses to start without it, and

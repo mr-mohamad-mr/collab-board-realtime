@@ -134,7 +134,7 @@ def test_board_update_recorded(client):
 
 def test_failed_mutation_leaves_no_entry(client):
     """Same-transaction rule: a rejected edit writes no feed row."""
-    alice, bob, carol, bid = _setup_board(client)
+    alice, _bob, carol, bid = _setup_board(client)
     before = _feed(client, alice["access_token"], bid).json()
     # carol is a viewer: item creation must fail with 403.
     resp = create_item(client, carol["access_token"], bid)
@@ -181,8 +181,8 @@ def test_pagination_limit_and_before_id(client):
 
 
 def test_retention_prunes_old_entries(tmp_path):
-    """Direct unit test of the 500-per-board cap (audit_logging skill:
-    retention policy enforced, not just documented)."""
+    """Direct unit test of the 500-per-board cap (retention policy
+    enforced, not just documented)."""
     conn = database.connect(tmp_path / "ret.db")
     conn.execute(
         "INSERT INTO users (username, display_name, password_hash)"
@@ -223,22 +223,24 @@ def test_unknown_kind_rejected(tmp_path):
 
 def test_ws_op_records_activity_and_broadcasts(client):
     alice, bob, _carol, bid = _setup_board(client)
-    with _connect(client, bid, alice["access_token"]) as (aws, _w):
-        with _connect(client, bid, bob["access_token"]) as (bws, _bw):
-            join = aws.recv()  # bob's presence join
-            assert join["type"] == "presence"
-            bws.send_json(_op("op-1", "create", item=_CREATE))
-            op_msg = bws.recv()
-            assert op_msg["type"] == "op" and op_msg["revision"] == 1
-            activity_msg = bws.recv()
-            assert activity_msg["type"] == "activity"
-            assert activity_msg["activity"]["kind"] == "item_created"
-            assert activity_msg["activity"]["actor"]["username"] == "bob"
-            # The other member gets the same live entry.
-            aws.recv()  # the op broadcast
-            live = aws.recv()
-            assert live["type"] == "activity"
-            assert live["activity"]["id"] == activity_msg["activity"]["id"]
+    with (
+        _connect(client, bid, alice["access_token"]) as (aws, _w),
+        _connect(client, bid, bob["access_token"]) as (bws, _bw),
+    ):
+        join = aws.recv()  # bob's presence join
+        assert join["type"] == "presence"
+        bws.send_json(_op("op-1", "create", item=_CREATE))
+        op_msg = bws.recv()
+        assert op_msg["type"] == "op" and op_msg["revision"] == 1
+        activity_msg = bws.recv()
+        assert activity_msg["type"] == "activity"
+        assert activity_msg["activity"]["kind"] == "item_created"
+        assert activity_msg["activity"]["actor"]["username"] == "bob"
+        # The other member gets the same live entry.
+        aws.recv()  # the op broadcast
+        live = aws.recv()
+        assert live["type"] == "activity"
+        assert live["activity"]["id"] == activity_msg["activity"]["id"]
     entries = _feed(client, alice["access_token"], bid).json()
     assert entries[0]["kind"] == "item_created"
     assert entries[0]["actor"]["username"] == "bob"

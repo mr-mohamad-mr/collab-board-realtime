@@ -77,7 +77,8 @@ def test_delete_board_by_owner(client):
     board = make_board(client, alice["access_token"])
     resp = client.delete(f"/boards/{board['id']}", headers=auth_headers(alice["access_token"]))
     assert resp.status_code == 204
-    assert client.get(f"/boards/{board['id']}", headers=auth_headers(alice["access_token"])).status_code == 404
+    resp = client.get(f"/boards/{board['id']}", headers=auth_headers(alice["access_token"]))
+    assert resp.status_code == 404
 
 
 def test_delete_board_by_editor_forbidden(client):

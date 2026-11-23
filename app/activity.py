@@ -8,8 +8,7 @@ entry, and a committed mutation always has one. The entry carries the
 board ``revision`` at the time, so the feed lines up with the
 snapshot/op stream a client already follows.
 
-Retention (audit_logging skill: define and enforce a retention
-policy): at most ``ACTIVITY_RETENTION`` entries are kept per board;
+Retention: at most ``ACTIVITY_RETENTION`` entries are kept per board;
 older rows are pruned on insert, so the table cannot grow without
 bound on a busy board. Entries never contain secrets — only ids,
 usernames, item types and short text snippets.

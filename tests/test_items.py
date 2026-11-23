@@ -58,7 +58,7 @@ def test_create_item_by_viewer_forbidden(client):
 
 
 def test_create_item_by_non_member_404(client):
-    alice, _, _, board = _setup(client)
+    _alice, _, _, board = _setup(client)
     dave = register(client, "dave")
     assert _create(client, dave["access_token"], board["id"]).status_code == 404
 

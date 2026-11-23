@@ -3,8 +3,8 @@
 One connection per request (FastAPI dependency), WAL mode, foreign keys
 enforced, every query parameterised, schema created idempotently.
 
-Access control (see `websocket_realtime_builder` skill: validate access
-before joining a room — here, before any board read/write): a user can
+Access control (validated before any board read/write, and before a
+socket joins a board room): a user can
 only touch a board they are a member of. Membership lives in
 ``board_members`` with a role (``owner`` / ``editor`` / ``viewer``); the
 application layer checks it on every endpoint — SQLite has no row-level

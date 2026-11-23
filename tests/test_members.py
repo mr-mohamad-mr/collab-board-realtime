@@ -11,7 +11,7 @@ def _board_with_editor(client):
 
 
 def test_add_member_as_editor(client):
-    alice, bob, board = _board_with_editor(client)
+    alice, _bob, board = _board_with_editor(client)
     resp = client.post(
         f"/boards/{board['id']}/members",
         json={"username": "bob", "role": "editor"},
@@ -34,15 +34,16 @@ def test_add_member_unknown_user_404(client):
 
 
 def test_add_member_twice_conflicts(client):
-    alice, bob, board = _board_with_editor(client)
+    alice, _bob, board = _board_with_editor(client)
     headers = auth_headers(alice["access_token"])
-    client.post(f"/boards/{board['id']}/members", json={"username": "bob", "role": "editor"}, headers=headers)
-    resp = client.post(f"/boards/{board['id']}/members", json={"username": "bob", "role": "viewer"}, headers=headers)
+    url = f"/boards/{board['id']}/members"
+    client.post(url, json={"username": "bob", "role": "editor"}, headers=headers)
+    resp = client.post(url, json={"username": "bob", "role": "viewer"}, headers=headers)
     assert resp.status_code == 409
 
 
 def test_add_second_owner_rejected(client):
-    alice, bob, board = _board_with_editor(client)
+    alice, _bob, board = _board_with_editor(client)
     resp = client.post(
         f"/boards/{board['id']}/members",
         json={"username": "bob", "role": "owner"},
@@ -53,7 +54,7 @@ def test_add_second_owner_rejected(client):
 
 def test_add_member_by_non_owner_forbidden(client):
     alice, bob, board = _board_with_editor(client)
-    carol = register(client, "carol")
+    register(client, "carol")
     client.post(
         f"/boards/{board['id']}/members",
         json={"username": "bob", "role": "editor"},
@@ -97,7 +98,7 @@ def test_update_member_role(client):
 
 
 def test_owner_cannot_be_demoted(client):
-    alice, bob, board = _board_with_editor(client)
+    alice, _bob, board = _board_with_editor(client)
     resp = client.patch(
         f"/boards/{board['id']}/members/{alice['user']['id']}",
         json={"role": "editor"},
@@ -118,11 +119,12 @@ def test_remove_member(client):
         headers=auth_headers(alice["access_token"]),
     )
     assert resp.status_code == 204
-    assert client.get(f"/boards/{board['id']}", headers=auth_headers(bob["access_token"])).status_code == 404
+    resp = client.get(f"/boards/{board['id']}", headers=auth_headers(bob["access_token"]))
+    assert resp.status_code == 404
 
 
 def test_owner_cannot_be_removed(client):
-    alice, bob, board = _board_with_editor(client)
+    alice, _bob, board = _board_with_editor(client)
     resp = client.delete(
         f"/boards/{board['id']}/members/{alice['user']['id']}",
         headers=auth_headers(alice["access_token"]),

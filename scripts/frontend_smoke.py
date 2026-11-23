@@ -20,10 +20,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 PORT = 8143
 BASE = f"http://127.0.0.1:{PORT}"
+# Talk to the local server directly: never through HTTP(S)_PROXY from
+# the environment (CI runners and sandboxes often set one, and a proxy
+# cannot reach 127.0.0.1).
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check(condition: bool, label: str) -> None:
@@ -35,7 +40,7 @@ def check(condition: bool, label: str) -> None:
 def get(path: str, headers: dict | None = None) -> tuple[int, str]:
     req = urllib.request.Request(BASE + path, headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _NO_PROXY_OPENER.open(req, timeout=10) as resp:
             return resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
@@ -49,10 +54,14 @@ def post(path: str, payload: dict, headers: dict | None = None) -> tuple[int, di
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _NO_PROXY_OPENER.open(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read() or b"{}")
+        body = e.read()
+        try:
+            return e.code, json.loads(body or b"{}")
+        except ValueError:  # e.g. a plain-text 500: keep it for the FAIL line
+            return e.code, {"detail": body.decode("utf-8", "replace")}
 
 
 def main() -> int:
@@ -62,12 +71,14 @@ def main() -> int:
     os.unlink(db_path)
     env = dict(os.environ, COLLAB_DB_PATH=db_path,
                COLLAB_SECRET=secrets.token_urlsafe(48))
-    venv_python = os.path.join(here, ".venv", "bin", "python")
+    venv_python = sys.executable  # the interpreter running this script
+    # server stderr goes to a temp file, printed if a check fails
+    server_log = tempfile.TemporaryFile(mode="w+")  # noqa: SIM115 - lives for the whole run
     proc = subprocess.Popen(
         [venv_python, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
          "--port", str(PORT)],
         cwd=here, env=env,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=server_log,
     )
     try:
         # Wait for the server.
@@ -120,6 +131,7 @@ def main() -> int:
 
         # 4. Live WS op round-trip against the same server.
         import asyncio
+
         import websockets
 
         status, tk = post(f"/boards/{board['id']}/ws-ticket", {}, auth)
@@ -128,7 +140,8 @@ def main() -> int:
 
         async def ws_roundtrip():
             async with websockets.connect(
-                f"ws://127.0.0.1:{PORT}/ws/boards/{board['id']}?ticket={ticket}"
+                f"ws://127.0.0.1:{PORT}/ws/boards/{board['id']}?ticket={ticket}",
+                proxy=None,  # never route localhost through a proxy
             ) as ws:
                 welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
                 assert welcome["type"] == "welcome" and welcome["revision"] == 1
@@ -146,6 +159,12 @@ def main() -> int:
         check(asyncio.run(ws_roundtrip()), "WS op round-trip (revision 1 -> 2)")
         print("SMOKE OK")
         return 0
+    except BaseException:
+        server_log.seek(0)
+        tail = server_log.read()[-4000:]
+        if tail.strip():
+            print("--- server log (tail) ---\n" + tail)
+        raise
     finally:
         proc.terminate()
         try:

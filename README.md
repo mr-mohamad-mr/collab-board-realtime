@@ -1,12 +1,18 @@
 # Collab Board — Real-time Collaborative Boards
 
-Multi-user whiteboard app: live multi-user editing over WebSockets,
-presence, conflict handling, roles/permissions, activity feed.
-Flagship project 2 in Mamad's flagship programme (see
-`~/workspace/products/PROJECT_LOG.md`).
+[![CI](https://github.com/mr-mohamad-mr/collab-board-realtime/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-mohamad-mr/collab-board-realtime/actions/workflows/ci.yml)
 
-> **Status: ✅ COMPLETE — all 4 stages done and verified (2026-11-11).**
-> Published to GitHub: https://github.com/mr-mohamad-mr/collab-board-realtime
+Multi-user whiteboard app: live multi-user editing over WebSockets,
+presence and live cursors, per-item conflict handling,
+roles/permissions, and an activity feed. FastAPI + SQLite backend,
+vanilla-JS canvas frontend, no build step.
+
+![Two browser windows editing the same board live](docs/live-edit.gif)
+
+*Two real browser windows (headless Chromium) on one board: Alice
+drags a note while Bob sees her cursor, then Bob adds a note and moves
+another. Recorded with `scripts/record_demo_gif.py` (Playwright +
+ImageMagick + ffmpeg).*
 
 ## Architecture
 
@@ -14,27 +20,29 @@ Flagship project 2 in Mamad's flagship programme (see
 app/
   main.py      FastAPI app: auth, boards, members, items, snapshot,
                activity feed (+ REST→WS broadcast of every mutation)
-               + GET / app shell and /static/* assets (stage 3)
+               + GET / app shell and /static/* assets
   database.py  SQLite schema + per-board revision counter + activity table
   security.py  PBKDF2 passwords + stdlib HS256 JWTs (no extra deps)
   schemas.py   Pydantic models incl. canvas geometry validation
   activity.py  feed recording (same transaction as the mutation),
-               cursor pagination, 500-per-board retention (stage 4)
+               cursor pagination, 500-per-board retention
   rooms.py     in-memory board rooms: sockets, presence, per-socket
                bounded outbound queues (slow clients are dropped)
   sync.py      WS op protocol, per-item conflict rule, rate limits
   websocket.py WS /ws/boards/{id}?ticket=<single-use ticket>, session expiry
   ratelimit.py in-memory sliding-window limits for login/register
-  static/      vanilla-JS frontend (stage 3): index.html, css/app.css,
+  static/      vanilla-JS frontend: index.html, css/app.css,
                js/api.js (REST client), js/sync.js (WS client),
                js/board.js (canvas view), js/app.js (view glue)
-tests/         85 pytest tests (TestClient, throwaway DB per test)
+tests/         pytest suite (TestClient, throwaway DB per test)
 scripts/
   seed_demo.py  Seeds 3 users + a shared demo board via the public API
-  ws_smoke.py   Live smoke test with real WS clients (stage 2)
+  ws_smoke.py   Live smoke test with real WS clients
   frontend_smoke.py  Live smoke test: shell + assets + WS round-trip
   stage4_smoke.py    Live smoke test: activity feed + Docker files
-Dockerfile, docker-compose.yml, .dockerignore  (stage 4)
+  record_demo_gif.py Records docs/live-edit.gif (optional, needs Playwright)
+.github/workflows/ci.yml  ruff + pytest + the three smoke tests
+Dockerfile, docker-compose.yml, .dockerignore
 ```
 
 **Domain model**
@@ -98,7 +106,7 @@ per IP). Over the limit they return `429` with `Retry-After`. Behind a
 reverse proxy, run uvicorn with `--proxy-headers` so limits apply to
 the real client IP.
 
-## WebSocket live sync (stage 2)
+## WebSocket live sync
 
 Browsers cannot set headers on a WebSocket handshake, and a JWT in a
 URL ends up in access and proxy logs for its whole 24 h life. So the
@@ -132,7 +140,7 @@ session ends the server sends `session_expired` and closes with
 | --- | --- |
 | `welcome` | On join: `board_id`, current `revision`, your `role`, full `presence` list. |
 | `op` | A committed op, broadcast to the whole room **including the sender** (match on `op_id`); carries the new board `revision`, `by` (the author), and for create/update the item with its new `version`. |
-| `activity` | (stage 4) The feed entry recorded with the just-committed op or REST mutation — same entry `GET /boards/{id}/activity` returns, so a client that missed it refetches. |
+| `activity` | The feed entry recorded with the just-committed op or REST mutation — same entry `GET /boards/{id}/activity` returns, so a client that missed it refetches. |
 | `stale` | Someone else edited the same item first: your `base_version` is behind. The reply carries the current `item` (and `current_version`); rebase on it and retry — nothing was overwritten. |
 | `error` | Validation/permission failure (`op_id` echoed when known); the socket stays open. |
 | `presence` | `join`/`leave` event + the full presence list. A second tab from the same user does not re-announce them. |
@@ -176,7 +184,7 @@ queue overflows or whose send times out is dropped and closed with
 `1013` (try again later); its client reconnects and resyncs from the
 snapshot.
 
-## Frontend (stage 3)
+## Frontend
 
 Open `http://127.0.0.1:8000/` — the same server serves the app shell
 and the API (no separate dev server, no build step, no external
@@ -195,7 +203,7 @@ browser windows (two users) to see live editing.
 - **Members:** owner adds members by username, changes roles, or
   removes them — live sockets learn immediately (`role_changed`,
   `member_removed`). Viewers see a read-only canvas.
-- **Activity (stage 4):** the side panel lists who did what
+- **Activity:** the side panel lists who did what
   ("Alice added a note", "Bob changed Carol's role to editor"),
   newest first, with a "Load older activity" button; new entries
   appear live as they happen.
@@ -210,14 +218,24 @@ browser windows (two users) to see live editing.
 Local (venv):
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -r requirements.txt
+python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 COLLAB_ENV=dev .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
-.venv/bin/python scripts/seed_demo.py   # in another shell, while running
-.venv/bin/python -m pytest tests/ -q   # 85 passed
-.venv/bin/python scripts/ws_smoke.py   # live WS smoke test, SMOKE OK
-.venv/bin/python scripts/frontend_smoke.py   # live frontend smoke test, SMOKE OK
-.venv/bin/python scripts/stage4_smoke.py     # live stage-4 smoke test, SMOKE OK
+.venv/bin/python scripts/seed_demo.py         # in another shell, while running
+.venv/bin/ruff check .                        # lint
+.venv/bin/python -m pytest tests/ -q          # test suite
+.venv/bin/python scripts/ws_smoke.py          # live WS smoke test, SMOKE OK
+.venv/bin/python scripts/frontend_smoke.py    # live frontend smoke test, SMOKE OK
+.venv/bin/python scripts/stage4_smoke.py      # live activity/Docker smoke test, SMOKE OK
 ```
+
+`requirements.txt` holds the pinned runtime dependencies (what the
+Docker image installs); `requirements-dev.txt` adds the pinned test,
+lint and smoke-test tools. The smoke scripts start their own server
+on a throwaway DB with a random secret and talk to it directly, never
+through `HTTP(S)_PROXY`.
+
+CI (GitHub Actions, `ubuntu-latest`) runs ruff, the test suite and all
+three smoke tests on every push and pull request.
 
 Docker (one service — the app is single-process by design):
 
@@ -226,7 +244,7 @@ Docker (one service — the app is single-process by design):
 echo "COLLAB_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" > .env
 docker compose up --build
 # open http://localhost:8000 (or $COLLAB_PORT)
-docker compose exec api python scripts/seed_demo.py
+.venv/bin/python scripts/seed_demo.py --base-url http://127.0.0.1:8000   # optional demo data, from the host
 docker compose down        # keeps board data in the collab-data volume
 ```
 
@@ -253,45 +271,3 @@ Environment:
 - **Activity feed** is the audit trail: same-transaction recording
   means it can never disagree with the board, and the 500-row cap
   bounds storage on busy boards.
-
-## Skills applied
-
-- `fastapi` (Annotated deps, return-type response models, one HTTP
-  operation per function, `def` path operations for blocking SQLite)
-- `fastapi_templates` (project layout, DI, TestClient patterns)
-- `websocket_realtime_builder` (access validated before any board
-  access — applied before a socket joins a board room; snapshot/
-  resync design; presence groundwork)
-- `websocket_security` (stage 2: rate limits, message-size cap,
-  close codes)
-- `pytest_patterns` (throwaway DB per test, behaviour-level API tests;
-  stage 2: one background-reader pump per test socket)
-- `frontend_ui_ux_design` (stage 3: user-centred flow, WCAG focus
-  visibility + semantic HTML/ARIA labels, responsive layout,
-  component states)
-- `websocket_realtime_builder` (stage 3: client-side reconnect/resync
-  flow, op echo matching, stale-op retry)
-- `docker_compose` (stage 4: single service, named volume,
-  healthcheck, non-root user, env from `.env`)
-- `audit_logging` (stage 4: structured audit entries, per-board
-  retention enforced, no secrets in entries)
-
-## Roadmap
-
-- **Stage 1** — ✅ DONE 2026-11-08: Architecture + FastAPI backend
-  core (tenants→boards, JWT auth, items, revision counter, snapshot).
-- **Stage 2** — ✅ DONE 2026-11-09: WebSocket live sync + presence +
-  conflict handling (op broadcast per board room, revision-based
-  stale-op rejection, presence list, reconnect resync via snapshot,
-  REST→WS broadcast, role-change/kick/delete notifications).
-- **Stage 3** — ✅ DONE 2026-11-10: Frontend — vanilla-JS app shell
-  served by the same FastAPI app: auth, boards list, canvas board UI
-  (pan/zoom, drag + resize, click-to-place tools, live cursors,
-  presence), member management, inspector; WS client with stale-op
-  resync + retry and reconnect-with-backoff; 73 pytest tests green,
-  live frontend smoke test SMOKE OK.
-- **Stage 4** — ✅ DONE 2026-11-11: Activity feed (same-transaction
-  recording, paginated REST endpoint, live WS broadcast, frontend
-  panel), Docker + Docker Compose, full test pass (85 pytest tests
-  green, all three live smoke tests SMOKE OK), demo data, final
-  README. Published to GitHub as `collab-board-realtime`.
