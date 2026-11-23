@@ -178,7 +178,7 @@ Local (venv):
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+COLLAB_ENV=dev .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 .venv/bin/python scripts/seed_demo.py   # in another shell, while running
 .venv/bin/python -m pytest tests/ -q   # 85 passed
 .venv/bin/python scripts/ws_smoke.py   # live WS smoke test, SMOKE OK
@@ -189,15 +189,25 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 Docker (one service — the app is single-process by design):
 
 ```bash
+# a real signing secret is required (compose and the app both refuse to start without one)
+echo "COLLAB_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" > .env
 docker compose up --build
 # open http://localhost:8000 (or $COLLAB_PORT)
 docker compose exec api python scripts/seed_demo.py
 docker compose down        # keeps board data in the collab-data volume
 ```
 
-Environment: `COLLAB_DB_PATH` (default `collab.db` next to the project),
-`COLLAB_SECRET` (JWT signing secret; change in production — the default
-is dev-only), `COLLAB_PORT` (compose host port, default 8000).
+Environment:
+
+- `COLLAB_SECRET` — JWT signing secret, **required**, at least 32
+  characters. The app refuses to start when it is missing, too short,
+  or the old public default, unless `COLLAB_ENV=dev` is set.
+- `COLLAB_ENV=dev` — explicit local-development mode (allows the
+  built-in dev secret; never use it on a reachable server).
+- `COLLAB_DB_PATH` — SQLite file (default `collab.db` next to the project).
+- `COLLAB_PORT` / `COLLAB_BIND` — compose host port (default 8000) and
+  bind address (default `127.0.0.1`, so the app is not exposed on
+  your network unless you opt in).
 
 ## Scaling
 

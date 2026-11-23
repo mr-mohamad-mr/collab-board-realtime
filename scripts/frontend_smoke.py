@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,8 @@ def main() -> int:
     db_fd, db_path = tempfile.mkstemp(prefix="collab-frontend-smoke-", suffix=".db")
     os.close(db_fd)
     os.unlink(db_path)
-    env = dict(os.environ, COLLAB_DB_PATH=db_path)
+    env = dict(os.environ, COLLAB_DB_PATH=db_path,
+               COLLAB_SECRET=secrets.token_urlsafe(48))
     venv_python = os.path.join(here, ".venv", "bin", "python")
     proc = subprocess.Popen(
         [venv_python, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",

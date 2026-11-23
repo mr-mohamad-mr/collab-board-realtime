@@ -7,18 +7,21 @@
 #   docker compose exec api python scripts/seed_demo.py
 #   docker compose down        # keeps data; `down -v` wipes it
 #
-# Set COLLAB_SECRET in a local .env (same file docker compose reads)
-# for anything beyond a demo — the default JWT secret is dev-only.
+# COLLAB_SECRET is REQUIRED (compose refuses to start without it, and
+# the app refuses the old public default). Put it in a local .env:
+#   echo "COLLAB_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" > .env
+# The port is published on 127.0.0.1 only; set COLLAB_BIND=0.0.0.0 to
+# expose it on your network (put TLS in front of it first).
 
 services:
   api:
     build: .
     image: collab-board:latest
     ports:
-      - "${COLLAB_PORT:-8000}:8000"
+      - "${COLLAB_BIND:-127.0.0.1}:${COLLAB_PORT:-8000}:8000"
     environment:
       - COLLAB_DB_PATH=/data/collab.db
-      - COLLAB_SECRET=${COLLAB_SECRET:-dev-only-change-me}
+      - COLLAB_SECRET=${COLLAB_SECRET:?set COLLAB_SECRET}
     volumes:
       - collab-data:/data
     restart: unless-stopped

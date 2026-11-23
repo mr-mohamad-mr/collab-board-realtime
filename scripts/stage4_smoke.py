@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -67,7 +68,8 @@ def main() -> int:
     db_fd, db_path = tempfile.mkstemp(prefix="collab-stage4-smoke-", suffix=".db")
     os.close(db_fd)
     os.unlink(db_path)
-    env = dict(os.environ, COLLAB_DB_PATH=db_path)
+    env = dict(os.environ, COLLAB_DB_PATH=db_path,
+               COLLAB_SECRET=secrets.token_urlsafe(48))
     venv_python = os.path.join(here, ".venv", "bin", "python")
     proc = subprocess.Popen(
         [venv_python, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
@@ -167,6 +169,13 @@ def main() -> int:
             "COLLAB_DB_PATH=/data/collab.db" in str(e)
             for e in api_svc["environment"]
         ), "compose sets COLLAB_DB_PATH=/data/collab.db")
+        check(any(
+            "${COLLAB_SECRET:?" in str(e) for e in api_svc["environment"]
+        ), "compose requires COLLAB_SECRET (no default secret)")
+        check(all(
+            str(port).startswith("${COLLAB_BIND:-127.0.0.1}:")
+            for port in api_svc.get("ports", [])
+        ), "compose publishes on 127.0.0.1 by default")
         check("collab-data" in compose.get("volumes", {}),
               "compose declares the collab-data volume")
         with open(os.path.join(here, "Dockerfile")) as f:

@@ -6,11 +6,18 @@ connection, so no file on disk is touched and tests never share state.
 
 from __future__ import annotations
 
-import pytest
-from fastapi.testclient import TestClient
+import os
 
-from app import database, rooms
-from app.main import app, get_db
+# The app refuses to start with a missing/default secret unless dev
+# mode is explicit; the test suite runs in dev mode (tests that check
+# the production guard spawn their own subprocess with a clean env).
+os.environ.setdefault("COLLAB_ENV", "dev")
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import database, rooms  # noqa: E402
+from app.main import app, get_db  # noqa: E402
 
 
 @pytest.fixture()

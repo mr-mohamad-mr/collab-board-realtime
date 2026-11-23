@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -54,7 +55,8 @@ async def _recv(ws, timeout: float = 5.0) -> dict:
 
 async def main() -> int:
     db_path = Path(tempfile.mkdtemp(prefix="collab-smoke-")) / "smoke.db"
-    env = dict(os.environ, COLLAB_DB_PATH=str(db_path))
+    env = dict(os.environ, COLLAB_DB_PATH=str(db_path),
+               COLLAB_SECRET=secrets.token_urlsafe(48))
     proc = subprocess.Popen(
         [
             sys.executable, "-m", "uvicorn", "app.main:app",
