@@ -271,3 +271,7 @@ Environment:
 - **Activity feed** is the audit trail: same-transaction recording
   means it can never disagree with the board, and the 500-row cap
   bounds storage on busy boards.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
