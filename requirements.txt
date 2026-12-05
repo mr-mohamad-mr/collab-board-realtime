@@ -1,3 +1,3 @@
 # Runtime dependencies (pinned; what the Docker image installs).
 fastapi==0.165.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
