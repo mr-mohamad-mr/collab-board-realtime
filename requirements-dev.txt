@@ -1,7 +1,7 @@
 # Tests, lint and smoke scripts (pinned). Includes the runtime deps.
 -r requirements.txt
 pytest==9.2.0
-httpx==0.28.1       # TestClient transport + seed script
+httpx==0.29.0       # TestClient transport + seed script
 websockets==17.4    # live smoke-test client
 PyYAML==6.0.4       # stage-4 smoke test validates docker-compose.yml
 ruff==0.17.6
