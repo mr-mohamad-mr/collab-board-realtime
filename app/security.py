@@ -80,10 +80,12 @@ def verify_password(password: str, stored: str) -> bool:
         salt_hex, digest_hex = stored.split("$", 1)
     except ValueError:
         return False
-    digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode(), bytes.fromhex(salt_hex), 200_000
-    )
-    return hmac.compare_digest(digest.hex(), digest_hex)
+    try:
+        salt = bytes.fromhex(salt_hex)
+    except ValueError:
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
+    return hmac.compare_digest(digest.hex().encode(), digest_hex.encode())
 
 
 def _b64url(data: bytes) -> str:
@@ -123,11 +125,13 @@ def decode_token(token: str) -> dict[str, Any]:
                 SECRET_KEY.encode(), f"{header_b64}.{payload_b64}".encode(), hashlib.sha256
             ).digest()
         )
-        if not hmac.compare_digest(signature, expected):
+        if not hmac.compare_digest(signature.encode(), expected.encode()):
             raise AuthError("bad signature")
         payload = json.loads(_b64url_decode(payload_b64))
     except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise AuthError("malformed token") from exc
+    if not isinstance(payload, dict):
+        raise AuthError("malformed token")
     if payload.get("exp", 0) < int(time.time()):
         raise AuthError("expired token")
     return payload

@@ -78,3 +78,30 @@ def test_issue_purges_expired_tickets(monkeypatch):
     store.issue(1, 2, int(now) + 3600)
     assert old not in store._tickets
     assert len(store._tickets) == 1
+
+
+@pytest.mark.parametrize("stored", ["zz$abcd", "not-hex$00", "aa$é"])
+def test_verify_password_rejects_corrupt_stored_hash(stored):
+    assert security.verify_password("x", stored) is False
+
+
+@pytest.mark.parametrize("token", ["a.b.é", "a.b.\u202e", "e30.e30.sig\u00ff"])
+def test_non_ascii_signature_is_auth_error_not_type_error(token):
+    with pytest.raises(security.AuthError):
+        security.decode_token(token)
+
+
+def test_non_object_payload_is_rejected():
+    import base64
+    import hashlib
+    import hmac
+
+    def b64(b: bytes) -> str:
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+    head, body = b64(b'{"alg":"HS256"}'), b64(b"[1, 2]")
+    sig = b64(
+        hmac.new(security.SECRET_KEY.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    )
+    with pytest.raises(security.AuthError, match="malformed"):
+        security.decode_token(f"{head}.{body}.{sig}")
