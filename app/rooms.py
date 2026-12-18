@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 
 from fastapi import WebSocket
 
+from . import metrics
+
 # Close codes (4000-4999 are application-defined per RFC 6455).
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_NOT_FOUND = 4404
@@ -153,6 +155,14 @@ class RoomManager:
             return []
         return [entry.public() for entry in room.presence.values()]
 
+    def socket_count(self) -> int:
+        """Live sockets across all rooms (read by the metrics gauge)."""
+        return len(self._outboxes)
+
+    def active_room_count(self) -> int:
+        """Rooms with at least one live socket (read by the metrics gauge)."""
+        return sum(1 for room in list(self._rooms.values()) if room.sockets)
+
     def _detach(self, ws: WebSocket) -> None:
         """Remove a socket from every room's delivery set (presence is
         left to ``leave``, which the socket's handler always runs)."""
@@ -163,6 +173,7 @@ class RoomManager:
     def _drop_lagging(self, ws: WebSocket) -> None:
         """A socket fell behind (queue full, send timeout or error):
         stop delivering to it and close it so its client resyncs."""
+        metrics.ws_slow_drops.inc()
         self._detach(ws)
         outbox = self._outboxes.pop(ws, None)
         if outbox is not None:

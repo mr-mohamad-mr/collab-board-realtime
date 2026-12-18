@@ -14,6 +14,8 @@ drives it with real ``websockets`` clients (not TestClient):
 6. alice creates an item over REST -> bob receives the op broadcast
 7. bob disconnects -> alice receives a presence leave
 8. snapshot revision matches the op count (4)
+9. GET /metrics on the live server counts exactly those WS ops
+   (2 creates + 1 update applied, 1 stale) and no sockets left open
 
 Usage: .venv/bin/python scripts/ws_smoke.py   (exit 0 = all checks pass)
 """
@@ -207,6 +209,31 @@ async def main() -> int:
             assert snap["board"]["revision"] == 4, snap
             assert len(snap["items"]) == 3, snap
             print("PASS snapshot revision 4, 3 items — resync contract holds")
+
+            text = (await http.get("/metrics")).text
+            samples = dict(
+                line.rsplit(" ", 1) for line in text.splitlines()
+                if line and not line.startswith("#")
+            )
+
+            def metric(name: str) -> float:
+                return float(samples.get(name, "0"))
+
+            ops = 'collab_ws_ops_total{{kind="{}",outcome="{}"}}'
+            assert metric(ops.format("create", "applied")) == 2, text
+            assert metric(ops.format("update", "applied")) == 1, text
+            assert metric(ops.format("update", "stale")) == 1, text
+            for _ in range(20):  # the last socket's leave runs just after close
+                if metric("collab_ws_connections") == 0:
+                    break
+                await asyncio.sleep(0.1)
+                text = (await http.get("/metrics")).text
+                samples = dict(
+                    line.rsplit(" ", 1) for line in text.splitlines()
+                    if line and not line.startswith("#")
+                )
+            assert metric("collab_ws_connections") == 0, text
+            print("PASS /metrics counts the ops (2 creates + 1 update applied, 1 stale)")
         print("SMOKE OK")
         return 0
     finally:

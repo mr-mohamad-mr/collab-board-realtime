@@ -43,7 +43,7 @@ import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from . import database, rooms, security, sync
+from . import database, metrics, rooms, security, sync
 
 router = APIRouter()
 
@@ -96,13 +96,16 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
             _authorize, db_path, board_id, ticket
         )
     except security.AuthError:
+        metrics.ws_handshakes.inc(outcome="bad_ticket")
         await websocket.close(code=rooms.CLOSE_UNAUTHORIZED, reason="invalid ticket")
         return
     except sync.NotMemberError:
+        metrics.ws_handshakes.inc(outcome="not_member")
         await websocket.close(code=rooms.CLOSE_NOT_FOUND, reason="board not found")
         return
 
     await websocket.accept()
+    metrics.ws_handshakes.inc(outcome="accepted")
     # From here on every message to this socket goes through its
     # bounded outbound queue (rooms.send / close_socket), so a slow
     # client never blocks this handler or the rest of the room.
@@ -138,6 +141,7 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
             try:
                 msg = sync.ClientMessage.model_validate_json(text)
             except (ValidationError, ValueError):
+                metrics.ws_malformed.inc()
                 send(websocket, {"type": "error", "detail": "malformed message"})
                 continue
             if msg.type == "ping":
@@ -158,7 +162,9 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                     )
                 continue
             # --- op ------------------------------------------------------
+            kind = msg.op.kind
             if not op_limiter.allow():
+                metrics.ws_ops.inc(kind=kind, outcome="rate_limited")
                 await rooms.rooms.close_socket(
                     websocket, 1008, "rate limit",
                     message={
@@ -168,11 +174,13 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                     },
                 )
                 break
+            started = time.perf_counter()
             try:
                 result = await anyio.to_thread.run_sync(
                     _apply_op, db_path, board_id, user["id"], msg
                 )
             except sync.StaleOpError as exc:
+                metrics.ws_ops.inc(kind=kind, outcome="stale")
                 send(
                     websocket,
                     {
@@ -188,6 +196,7 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                 )
                 continue
             except sync.NotMemberError:
+                metrics.ws_ops.inc(kind=kind, outcome="not_member")
                 await rooms.rooms.close_socket(
                     websocket, rooms.CLOSE_NOT_FOUND, "no longer a member",
                     message={
@@ -198,11 +207,14 @@ async def board_socket(websocket: WebSocket, board_id: int) -> None:
                 )
                 break
             except sync.OpError as exc:
+                metrics.ws_ops.inc(kind=kind, outcome="error")
                 send(
                     websocket,
                     {"type": "error", "op_id": msg.op_id, "detail": exc.detail},
                 )
                 continue
+            metrics.ws_ops.inc(kind=kind, outcome="applied")
+            metrics.ws_op_apply.observe(time.perf_counter() - started, kind=kind)
             await rooms.rooms.broadcast(
                 board_id,
                 {

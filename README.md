@@ -44,6 +44,8 @@ app/
   sync.py      WS op protocol, per-item conflict rule, rate limits
   websocket.py WS /ws/boards/{id}?ticket=<single-use ticket>, session expiry
   ratelimit.py in-memory sliding-window limits for login/register
+  metrics.py   stdlib Prometheus metrics: HTTP RED by route template,
+               WS op outcomes, live sockets/rooms (GET /metrics)
   static/      vanilla-JS frontend: index.html, css/app.css,
                js/api.js (REST client), js/sync.js (WS client),
                js/board.js (canvas view), js/app.js (view glue)
@@ -94,6 +96,7 @@ that item and is what conflict detection uses (see below).
 | Method | Endpoint | Role |
 | --- | --- | --- |
 | GET | `/health` | — |
+| GET | `/metrics` (Prometheus) | — or `COLLAB_METRICS_TOKEN` |
 | POST | `/auth/register`, `/auth/login` | — |
 | GET | `/auth/me` | auth |
 | POST / GET | `/boards` | auth / member |
@@ -272,6 +275,28 @@ Environment:
 - `COLLAB_PORT` / `COLLAB_BIND` — compose host port (default 8000) and
   bind address (default `127.0.0.1`, so the app is not exposed on
   your network unless you opt in).
+- `COLLAB_METRICS_TOKEN` — optional; when set, `GET /metrics` requires
+  `Authorization: Bearer <token>` (constant-time compare).
+
+## Observability
+
+`GET /metrics` serves Prometheus text format (stdlib only, no client
+library). Every series answers an operator question:
+
+| Question | Series |
+| --- | --- |
+| Is the API healthy? (RED) | `collab_http_requests_total{method,route,status_class}`, `collab_http_request_duration_seconds` (histogram) |
+| Are edits landing? | `collab_ws_ops_total{kind,outcome}` — `applied` / `stale` / `error` / `not_member` / `rate_limited`; `collab_ws_op_apply_seconds` (validate + commit time) |
+| Are clients keeping up? | `collab_ws_connections`, `collab_board_rooms_active`, `collab_ws_slow_client_drops_total`, `collab_ws_malformed_messages_total`, `collab_ws_handshakes_total{outcome}` |
+
+Labels come only from small fixed sets: `route` is the route
+*template* (`/boards/{board_id}/items`), never a raw path, id or
+username, so the series count stays bounded however many boards
+exist; unmatched paths share one `<unmatched>` series. A useful
+first alert is the stale ratio,
+`rate(collab_ws_ops_total{outcome="stale"}[5m]) / rate(collab_ws_ops_total[5m])`:
+a jump means clients are editing from old state (a sync bug or a
+broadcast backlog), not just that traffic went up.
 
 ## Scaling
 

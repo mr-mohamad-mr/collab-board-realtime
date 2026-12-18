@@ -22,6 +22,8 @@ Access rules, enforced on every endpoint:
 from __future__ import annotations
 
 import asyncio
+import hmac
+import os
 import sqlite3
 import uuid
 from collections.abc import Generator
@@ -31,11 +33,11 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi import Path as PathParam
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
-from . import activity, database, ratelimit, rooms, schemas, security
+from . import activity, database, metrics, ratelimit, rooms, schemas, security
 from .websocket import router as ws_router
 
 
@@ -47,6 +49,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Collab Board", version="0.4.0", lifespan=lifespan)
+app.add_middleware(metrics.HTTPMetricsMiddleware)
 
 # The SQLite file the WebSocket handlers open their own connections to.
 # Tests point it at a throwaway DB (see tests/conftest.py).
@@ -210,6 +213,25 @@ def _broadcast_activity(board_id: int, entry: dict) -> None:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics_endpoint(request: Request) -> PlainTextResponse:
+    """Prometheus text exposition (see app/metrics.py).
+
+    ``async`` on purpose: the room gauges read in-memory room state,
+    which is only touched from the event loop. When
+    ``COLLAB_METRICS_TOKEN`` is set the scrape must send it as a Bearer
+    token; compared in constant time.
+    """
+    expected = os.environ.get("COLLAB_METRICS_TOKEN", "")
+    if expected:
+        given = request.headers.get("authorization", "")
+        if not hmac.compare_digest(given.encode(), f"Bearer {expected}".encode()):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "metrics token required")
+    return PlainTextResponse(
+        metrics.render(), media_type="text/plain; version=0.0.4; charset=utf-8"
+    )
 
 
 def _client_ip(request: Request) -> str:

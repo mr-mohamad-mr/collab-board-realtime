@@ -10,7 +10,7 @@ import asyncio
 import json
 import time
 
-from app import rooms
+from app import metrics, rooms
 
 ALICE = {"id": 1, "username": "alice", "display_name": "Alice"}
 BOB = {"id": 2, "username": "bob", "display_name": "Bob"}
@@ -87,6 +87,7 @@ def test_overflowing_queue_drops_the_lagging_socket(monkeypatch):
     async def scenario():
         mgr = rooms.RoomManager()
         fast, slow = FastSocket(), SlowSocket()
+        drops_before = metrics.ws_slow_drops.value()
         await mgr.join(1, fast, ALICE, "editor")
         await mgr.join(1, slow, BOB, "editor")
         for n in range(50):
@@ -95,6 +96,7 @@ def test_overflowing_queue_drops_the_lagging_socket(monkeypatch):
         # the slow socket overflowed its 5-message queue: dropped at once,
         # no 60 s wait
         assert slow not in mgr._rooms[1].sockets
+        assert metrics.ws_slow_drops.value() == drops_before + 1  # visible on /metrics
         await _settle(lambda: slow.closed_with == rooms.CLOSE_TRY_AGAIN_LATER)
         await _settle(lambda: fast.ops() == list(range(50)))
 
