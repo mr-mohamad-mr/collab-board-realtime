@@ -91,8 +91,12 @@ class StaleOpError(OpError):
 class OpPayload(BaseModel):
     kind: Literal["create", "update", "delete"]
     item: schemas.ItemCreate | None = None
-    item_id: int | None = None
-    base_version: int | None = None
+    item_id: int | None = Field(
+        default=None, ge=schemas.SQLITE_INT_MIN, le=schemas.SQLITE_INT_MAX
+    )
+    base_version: int | None = Field(
+        default=None, ge=schemas.SQLITE_INT_MIN, le=schemas.SQLITE_INT_MAX
+    )
     patch: schemas.ItemUpdate | None = None
 
     @model_validator(mode="after")

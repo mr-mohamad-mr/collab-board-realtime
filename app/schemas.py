@@ -12,10 +12,19 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 CANVAS_MAX = 10_000.0
-HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+# SQLite stores INTEGER as a signed 64-bit value; binding a larger
+# Python int raises OverflowError inside sqlite3 (a 500 on REST, a
+# dropped socket on WS). Every client-supplied id/version is bounded
+# to this range so an out-of-range value is a clean validation error.
+SQLITE_INT_MIN = -(2**63)
+SQLITE_INT_MAX = 2**63 - 1
+# ``z`` is stacking order the browser does arithmetic on, so it is kept
+# inside JavaScript's exact-integer range (Number.MAX_SAFE_INTEGER).
+Z_LIMIT = 2**53 - 1
+HEX_COLOR = re.compile(r"\A#[0-9a-fA-F]{6}\Z")  # \Z: "$" would allow a trailing newline
 
 Role = Literal["owner", "editor", "viewer"]
 ItemType = Literal["note", "rect", "text", "circle"]
@@ -100,7 +109,7 @@ class ItemCreate(BaseModel):
     h: float = Field(gt=0, le=CANVAS_MAX)
     text: str = Field(default="", max_length=5000)
     color: str = "#ffd166"
-    z: int = 0
+    z: int = Field(default=0, ge=-Z_LIMIT, le=Z_LIMIT)
 
     @field_validator("color")
     @classmethod
@@ -117,7 +126,7 @@ class ItemUpdate(BaseModel):
     h: float | None = Field(default=None, gt=0, le=CANVAS_MAX)
     text: str | None = Field(default=None, max_length=5000)
     color: str | None = None
-    z: int | None = None
+    z: int | None = Field(default=None, ge=-Z_LIMIT, le=Z_LIMIT)
 
     @field_validator("color")
     @classmethod
@@ -125,6 +134,16 @@ class ItemUpdate(BaseModel):
         if v is not None and not HEX_COLOR.match(v):
             raise ValueError("color must be a #rrggbb hex value")
         return v.lower() if v is not None else None
+
+    @model_validator(mode="after")
+    def _no_explicit_nulls(self) -> ItemUpdate:
+        # Every item column is NOT NULL: an omitted field means "leave
+        # it", but an explicit null would reach SQLite and fail there
+        # (a 500 on REST, a dropped socket on WS).
+        nulls = sorted(k for k in self.model_fields_set if getattr(self, k) is None)
+        if nulls:
+            raise ValueError(f"fields cannot be null: {', '.join(nulls)}")
+        return self
 
 
 class ItemOut(BaseModel):

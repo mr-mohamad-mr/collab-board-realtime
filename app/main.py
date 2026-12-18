@@ -29,7 +29,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -109,6 +110,12 @@ def get_current_user(db: DbDep, payload: PayloadDep) -> sqlite3.Row:
 
 
 UserDep = Annotated[sqlite3.Row, Depends(get_current_user)]
+
+# Path ids bounded to SQLite's INTEGER range: a larger value would raise
+# OverflowError in sqlite3 (a 500) instead of a clean 422.
+IdParam = Annotated[
+    int, PathParam(ge=schemas.SQLITE_INT_MIN, le=schemas.SQLITE_INT_MAX)
+]
 
 
 def board_or_404(db: sqlite3.Connection, board_id: int) -> sqlite3.Row:
@@ -296,14 +303,14 @@ def list_boards(db: DbDep, user: UserDep) -> list[schemas.BoardOut]:
 
 
 @app.get("/boards/{board_id}")
-def get_board(board_id: int, db: DbDep, user: UserDep) -> schemas.BoardOut:
+def get_board(board_id: IdParam, db: DbDep, user: UserDep) -> schemas.BoardOut:
     member = membership_or_404(db, board_id, user["id"])
     return board_out(board_or_404(db, board_id), member["role"])
 
 
 @app.patch("/boards/{board_id}")
 def update_board(
-    board_id: int, data: schemas.BoardUpdate, db: DbDep, user: UserDep
+    board_id: IdParam, data: schemas.BoardUpdate, db: DbDep, user: UserDep
 ) -> schemas.BoardOut:
     require_roles(db, board_id, user["id"], {"owner"})
     board = board_or_404(db, board_id)
@@ -342,7 +349,7 @@ def update_board(
 
 
 @app.delete("/boards/{board_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_board(board_id: int, db: DbDep, user: UserDep) -> None:
+def delete_board(board_id: IdParam, db: DbDep, user: UserDep) -> None:
     require_roles(db, board_id, user["id"], {"owner"})
     db.execute("DELETE FROM boards WHERE id = ?", (board_id,))
     db.commit()
@@ -352,7 +359,7 @@ def delete_board(board_id: int, db: DbDep, user: UserDep) -> None:
 
 @app.post("/boards/{board_id}/ws-ticket")
 def ws_ticket(
-    board_id: int, db: DbDep, user: UserDep, payload: PayloadDep
+    board_id: IdParam, db: DbDep, user: UserDep, payload: PayloadDep
 ) -> schemas.WsTicketOut:
     """Trade the Bearer JWT for a short-lived, single-use WebSocket
     ticket for this board (members only; non-members get 404)."""
@@ -376,14 +383,14 @@ def _members(db: sqlite3.Connection, board_id: int) -> list[schemas.MemberOut]:
 
 
 @app.get("/boards/{board_id}/members")
-def list_members(board_id: int, db: DbDep, user: UserDep) -> list[schemas.MemberOut]:
+def list_members(board_id: IdParam, db: DbDep, user: UserDep) -> list[schemas.MemberOut]:
     membership_or_404(db, board_id, user["id"])
     return _members(db, board_id)
 
 
 @app.post("/boards/{board_id}/members", status_code=status.HTTP_201_CREATED)
 def add_member(
-    board_id: int, data: schemas.MemberAdd, db: DbDep, user: UserDep
+    board_id: IdParam, data: schemas.MemberAdd, db: DbDep, user: UserDep
 ) -> schemas.MemberOut:
     require_roles(db, board_id, user["id"], {"owner"})
     target = db.execute(
@@ -425,8 +432,8 @@ def add_member(
 
 @app.patch("/boards/{board_id}/members/{member_id}")
 def update_member(
-    board_id: int,
-    member_id: int,
+    board_id: IdParam,
+    member_id: IdParam,
     data: schemas.MemberUpdate,
     db: DbDep,
     user: UserDep,
@@ -474,7 +481,7 @@ def update_member(
 
 @app.delete("/boards/{board_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_member(
-    board_id: int, member_id: int, db: DbDep, user: UserDep
+    board_id: IdParam, member_id: IdParam, db: DbDep, user: UserDep
 ) -> None:
     require_roles(db, board_id, user["id"], {"owner"})
     member = db.execute(
@@ -506,7 +513,7 @@ def remove_member(
 
 @app.post("/boards/{board_id}/items", status_code=status.HTTP_201_CREATED)
 def create_item(
-    board_id: int, data: schemas.ItemCreate, db: DbDep, user: UserDep
+    board_id: IdParam, data: schemas.ItemCreate, db: DbDep, user: UserDep
 ) -> schemas.ItemOut:
     require_roles(db, board_id, user["id"], EDIT_ROLES)
     cur = db.execute(
@@ -539,7 +546,7 @@ def create_item(
 
 
 @app.get("/boards/{board_id}/items")
-def list_items(board_id: int, db: DbDep, user: UserDep) -> list[schemas.ItemOut]:
+def list_items(board_id: IdParam, db: DbDep, user: UserDep) -> list[schemas.ItemOut]:
     membership_or_404(db, board_id, user["id"])
     rows = db.execute(
         "SELECT * FROM items WHERE board_id = ? ORDER BY z, id", (board_id,)
@@ -549,8 +556,8 @@ def list_items(board_id: int, db: DbDep, user: UserDep) -> list[schemas.ItemOut]
 
 @app.patch("/boards/{board_id}/items/{item_id}")
 def update_item(
-    board_id: int,
-    item_id: int,
+    board_id: IdParam,
+    item_id: IdParam,
     data: schemas.ItemUpdate,
     db: DbDep,
     user: UserDep,
@@ -594,7 +601,7 @@ def update_item(
 
 
 @app.delete("/boards/{board_id}/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_item(board_id: int, item_id: int, db: DbDep, user: UserDep) -> None:
+def delete_item(board_id: IdParam, item_id: IdParam, db: DbDep, user: UserDep) -> None:
     require_roles(db, board_id, user["id"], EDIT_ROLES)
     item = db.execute(
         "SELECT * FROM items WHERE id = ? AND board_id = ?", (item_id, board_id)
@@ -616,7 +623,7 @@ def delete_item(board_id: int, item_id: int, db: DbDep, user: UserDep) -> None:
 # --- Snapshot (stage-2 resync payload) ------------------------------------
 
 @app.get("/boards/{board_id}/snapshot")
-def snapshot(board_id: int, db: DbDep, user: UserDep) -> schemas.SnapshotOut:
+def snapshot(board_id: IdParam, db: DbDep, user: UserDep) -> schemas.SnapshotOut:
     member = membership_or_404(db, board_id, user["id"])
     board = board_or_404(db, board_id)
     items = db.execute(
@@ -633,11 +640,14 @@ def snapshot(board_id: int, db: DbDep, user: UserDep) -> schemas.SnapshotOut:
 
 @app.get("/boards/{board_id}/activity")
 def list_activity(
-    board_id: int,
+    board_id: IdParam,
     db: DbDep,
     user: UserDep,
     limit: int = activity.DEFAULT_LIMIT,
-    before_id: int | None = None,
+    before_id: Annotated[
+        int | None,
+        Query(ge=schemas.SQLITE_INT_MIN, le=schemas.SQLITE_INT_MAX),
+    ] = None,
 ) -> list[schemas.ActivityOut]:
     """Newest-first feed page (``?limit=`` 1–100, ``?before_id=`` to
     page backwards). Members only — a non-member gets 404, like every
