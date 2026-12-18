@@ -16,6 +16,19 @@ ImageMagick + ffmpeg).*
 
 ## Architecture
 
+![Architecture: browsers, FastAPI REST + WebSocket endpoint, sync engine, board rooms and SQLite, with packets showing one live edit moving through the system](docs/architecture/architecture-animated.svg)
+
+*One live edit, animated: Alice's op goes over the WebSocket to the
+sync engine, which commits it to SQLite (bumping the board revision)
+and fans it out through the board room to Bob; a REST edit takes the
+REST API → SQLite path (and is broadcast to the room the same way).
+Source: [`docs/architecture/architecture.json`](docs/architecture/architecture.json),
+rendered and checked with fireworks-tech-graph (collision, marker,
+geometry and composition checks all pass), then animated with
+[`docs/architecture/animate.py`](docs/architecture/animate.py)
+(SVG SMIL, no JS). Static version:
+[`architecture.svg`](docs/architecture/architecture.svg).*
+
 ```
 app/
   main.py      FastAPI app: auth, boards, members, items, snapshot,

@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "mode": "architecture",
+  "template_type": "architecture",
+  "style": 1,
+  "quality_profile": "showcase",
+  "width": 1160,
+  "height": 720,
+  "title": "Collab Board \u2014 Real-time Architecture",
+  "subtitle": "one FastAPI process: REST + WebSockets over SQLite, live fan-out to every board member",
+  "containers": [
+    {
+      "id": "clients",
+      "x": 40,
+      "y": 110,
+      "width": 1080,
+      "height": 120,
+      "label": "Browsers"
+    },
+    {
+      "id": "server",
+      "x": 40,
+      "y": 270,
+      "width": 1080,
+      "height": 150,
+      "label": "FastAPI app"
+    },
+    {
+      "id": "state",
+      "x": 40,
+      "y": 460,
+      "width": 1080,
+      "height": 140,
+      "label": "State"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "alice",
+      "kind": "user_avatar",
+      "x": 140,
+      "y": 144,
+      "width": 170,
+      "height": 66,
+      "label": "Editor (Alice)",
+      "sublabel": "api.js \u00b7 sync.js",
+      "fill": "#eff6ff",
+      "stroke": "#3b82f6",
+      "flat": true
+    },
+    {
+      "id": "bob",
+      "kind": "user_avatar",
+      "x": 920,
+      "y": 144,
+      "width": 170,
+      "height": 66,
+      "label": "Member (Bob)",
+      "sublabel": "board.js canvas",
+      "fill": "#eff6ff",
+      "stroke": "#3b82f6",
+      "flat": true
+    },
+    {
+      "id": "rest",
+      "kind": "rect",
+      "x": 140,
+      "y": 320,
+      "width": 170,
+      "height": 62,
+      "label": "REST API",
+      "sublabel": "JWT \u00b7 roles \u00b7 CRUD",
+      "fill": "#ffffff",
+      "stroke": "#cbd5e1",
+      "flat": true
+    },
+    {
+      "id": "ws",
+      "kind": "rect",
+      "x": 400,
+      "y": 320,
+      "width": 170,
+      "height": 62,
+      "label": "WS endpoint",
+      "sublabel": "single-use ticket",
+      "fill": "#faf5ff",
+      "stroke": "#8b5cf6",
+      "flat": true
+    },
+    {
+      "id": "sync",
+      "kind": "double_rect",
+      "x": 660,
+      "y": 320,
+      "width": 170,
+      "height": 62,
+      "label": "Sync engine",
+      "sublabel": "base_version check",
+      "fill": "#fff7ed",
+      "stroke": "#f97316",
+      "flat": true
+    },
+    {
+      "id": "rooms",
+      "kind": "rect",
+      "x": 920,
+      "y": 320,
+      "width": 170,
+      "height": 62,
+      "label": "Board rooms",
+      "sublabel": "presence \u00b7 outboxes",
+      "fill": "#faf5ff",
+      "stroke": "#8b5cf6",
+      "flat": true
+    },
+    {
+      "id": "db",
+      "kind": "cylinder",
+      "x": 505,
+      "y": 492,
+      "width": 220,
+      "height": 84,
+      "label": "SQLite",
+      "sublabel": "items \u00b7 revision \u00b7 activity",
+      "fill": "#ecfdf5",
+      "stroke": "#10b981"
+    }
+  ],
+  "arrows": [
+    {
+      "id": "rest-call",
+      "source": "alice",
+      "target": "rest",
+      "source_port": "bottom",
+      "target_port": "top",
+      "flow": "control",
+      "label": "REST"
+    },
+    {
+      "id": "ws-ops",
+      "source": "alice",
+      "target": "ws",
+      "source_port": "right",
+      "target_port": "top",
+      "flow": "control",
+      "label": "ops"
+    },
+    {
+      "id": "apply",
+      "source": "ws",
+      "target": "sync",
+      "source_port": "right",
+      "target_port": "left",
+      "flow": "control",
+      "label": "apply"
+    },
+    {
+      "id": "fanout",
+      "source": "sync",
+      "target": "rooms",
+      "source_port": "right",
+      "target_port": "left",
+      "flow": "read",
+      "label": "fan-out"
+    },
+    {
+      "id": "push",
+      "source": "rooms",
+      "target": "bob",
+      "source_port": "top",
+      "target_port": "bottom",
+      "flow": "read",
+      "label": "push"
+    },
+    {
+      "id": "commit",
+      "source": "sync",
+      "target": "db",
+      "source_port": "bottom",
+      "target_port": "right",
+      "flow": "write",
+      "label": "commit"
+    },
+    {
+      "id": "persist",
+      "source": "rest",
+      "target": "db",
+      "source_port": "bottom",
+      "target_port": "left",
+      "flow": "write",
+      "label": "write"
+    }
+  ],
+  "legend_orientation": "horizontal",
+  "legend_x": 48,
+  "legend_y": 625,
+  "legend_locked": true,
+  "legend": [
+    {
+      "flow": "control",
+      "label": "client request"
+    },
+    {
+      "flow": "read",
+      "label": "live broadcast"
+    },
+    {
+      "flow": "write",
+      "label": "durable write"
+    }
+  ],
+  "footer": "Drawn with fireworks-tech-graph \u00b7 Style 1 Flat Icon",
+  "footer_x": 48,
+  "footer_y": 690
+}
