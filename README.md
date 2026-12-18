@@ -310,6 +310,25 @@ broadcast backlog), not just that traffic went up.
   means it can never disagree with the board, and the 500-row cap
   bounds storage on busy boards.
 
+## Built with skills
+
+Agent skills used for the December 2026 upgrade (each listed with its
+source repo and what it contributed):
+
+- **fireworks-tech-graph** — [yizhiyanhua-ai/fireworks-tech-graph](https://github.com/yizhiyanhua-ai/fireworks-tech-graph):
+  the architecture diagram's JSON spec, Style 1 rendering and its
+  collision / marker / geometry / composition checks; PNG export for
+  visual review.
+- **property-based-testing** — [trailofbits/skills](https://github.com/trailofbits/skills):
+  choosing the strongest property per target (model oracle for the
+  sync engine, domain oracle for validation, round-trip for tokens),
+  and pushing constraints into strategies instead of `assume()`. The
+  suite surfaced the three input bugs fixed in `fix(api)`.
+- **observability-and-instrumentation** — [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills):
+  starting from operator questions, RED metrics with histograms rather
+  than averages, and bounded-cardinality labels (route templates, no
+  ids).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
