@@ -80,3 +80,39 @@ jobs:
 
       - name: Browser audit (axe-core, CSP, keyboard)
         run: python scripts/browser_audit.py
+
+  docker:
+    # Build the image and prove the container serves: non-root, /health
+    # answers, security headers present. Nothing is pushed anywhere.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build -t collab-board:ci .
+
+      - name: Run container and check it
+        run: |
+          docker run -d --name collab -p 127.0.0.1:8000:8000 \
+            -e COLLAB_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" \
+            collab-board:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/health && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/health
+          test "$(docker exec collab id -u)" = "10001"
+          curl -fsSI http://127.0.0.1:8000/ | grep -i '^content-security-policy:'
+          if docker exec collab sh -c 'touch /app/app/x' 2>/dev/null; then
+            echo "app code is writable by the runtime user"; exit 1
+          fi
+          docker exec collab sh -c 'touch /data/x'
+
+      - name: Container logs
+        if: always()
+        run: docker logs collab || true

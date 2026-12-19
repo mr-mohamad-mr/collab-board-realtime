@@ -1,8 +1,27 @@
+# Only requirements.txt and app/ are needed to build the image.
+# Version control / CI
+.git
+.github
+# Local state, caches, secrets
 .venv/
 __pycache__/
 .pytest_cache/
+.ruff_cache/
+.hypothesis/
 *.db
 *.db-wal
 *.db-shm
 .env
-.git
+.env.*
+*.pem
+*.key
+# Not part of the runtime image
+tests/
+scripts/
+docs/
+*.md
+requirements-dev.txt
+requirements-browser.txt
+Dockerfile
+docker-compose.yml
+.dockerignore

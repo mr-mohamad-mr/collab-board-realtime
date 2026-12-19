@@ -16,3 +16,9 @@ updates:
       actions:
         patterns:
           - "*"
+  # Base image digest in the Dockerfile
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
