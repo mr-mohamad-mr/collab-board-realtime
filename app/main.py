@@ -49,7 +49,16 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Collab Board", version="0.4.0", lifespan=lifespan)
+# Largest legitimate JSON body: an item with 5000 characters of text,
+# each sent as a \uXXXX\uXXXX surrogate pair (12 bytes), is about 60 KB.
+# Without a cap the whole body was read into memory before validation,
+# so one huge POST could exhaust the process; FastAPI now answers 413.
+MAX_BODY_BYTES = 128 * 1024
+
+app = FastAPI(
+    title="Collab Board", version="0.4.0", lifespan=lifespan,
+    max_body_size=MAX_BODY_BYTES,
+)
 app.add_middleware(metrics.HTTPMetricsMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)  # outermost: errors get headers too
 
