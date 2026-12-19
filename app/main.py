@@ -76,10 +76,17 @@ EDIT_ROLES = {"owner", "editor"}
 # --- Dependencies ---------------------------------------------------------
 
 def get_db() -> Generator[sqlite3.Connection, None, None]:
-    """One fresh connection per request (created in the request's own
-    thread, closed when the request finishes) — a SQLite connection
-    must never be shared across threads."""
-    conn = database.connect()
+    """One fresh connection per request, closed when the request finishes.
+
+    It is never shared between requests, but within one request FastAPI
+    may run this dependency's setup, the sync endpoint and this
+    teardown on *different* threadpool workers. With sqlite3's default
+    ``check_same_thread=True`` that intermittently raised
+    ``ProgrammingError`` (a 500) when ``close()`` landed on another
+    worker. The connection is only ever used by one request at a time,
+    one step after another, so turning the thread check off is safe.
+    """
+    conn = database.connect(app.state.db_path, check_same_thread=False)
     try:
         yield conn
     finally:

@@ -25,7 +25,8 @@ def client(tmp_path):
     db_path = tmp_path / "test.db"
 
     def _override_db():
-        conn = database.connect(db_path)
+        # Same as the real get_db: FastAPI may tear down on another worker.
+        conn = database.connect(db_path, check_same_thread=False)
         try:
             yield conn
         finally:
