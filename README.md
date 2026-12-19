@@ -52,6 +52,7 @@ app/
 tests/         pytest suite (TestClient, throwaway DB per test)
 scripts/
   seed_demo.py  Seeds 3 users + a shared demo board via the public API
+  _smokeutil.py Smoke harness: own listening socket, fail-fast health wait
   ws_smoke.py   Live smoke test with real WS clients
   frontend_smoke.py  Live smoke test: shell + assets + WS round-trip
   stage4_smoke.py    Live smoke test: activity feed + Docker files
@@ -248,7 +249,10 @@ COLLAB_ENV=dev .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 Docker image installs); `requirements-dev.txt` adds the pinned test,
 lint and smoke-test tools. The smoke scripts start their own server
 on a throwaway DB with a random secret and talk to it directly, never
-through `HTTP(S)_PROXY`.
+through `HTTP(S)_PROXY`. Each run binds a free port itself and hands
+the listening socket to uvicorn (`--fd`), so runs can go in parallel and
+a leftover server on some port can never answer for the test (set
+`SMOKE_PORT` to pin one; a taken port fails fast).
 
 CI (GitHub Actions, `ubuntu-latest`) runs ruff, the test suite and all
 three smoke tests on every push and pull request.

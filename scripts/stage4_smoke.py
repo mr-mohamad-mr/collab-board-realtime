@@ -24,13 +24,16 @@ import secrets
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.request
 
 import yaml
+from _smokeutil import listen_socket, start_server, wait_healthy
 
-PORT = 8144
+# The run holds its own listening socket (free port) and hands it to
+# uvicorn, so a stale server on some port can never answer for it.
+SOCK = listen_socket()
+PORT = SOCK.getsockname()[1]
 BASE = f"http://127.0.0.1:{PORT}"
 # Talk to the local server directly: never through HTTP(S)_PROXY from
 # the environment (CI runners and sandboxes often set one, and a proxy
@@ -81,24 +84,9 @@ def main() -> int:
     venv_python = sys.executable  # the interpreter running this script
     # server stderr goes to a temp file, printed if a check fails
     server_log = tempfile.TemporaryFile(mode="w+")  # noqa: SIM115 - lives for the whole run
-    proc = subprocess.Popen(
-        [venv_python, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
-         "--port", str(PORT)],
-        cwd=here, env=env,
-        stdout=subprocess.DEVNULL, stderr=server_log,
-    )
+    proc = start_server(SOCK, env, stderr=server_log)
     try:
-        for _ in range(50):
-            try:
-                status, _ = get("/health")
-                if status == 200:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.1)
-        else:
-            print(" FAIL server did not start")
-            return 1
+        wait_healthy(proc, BASE)  # fails fast if our server could not bind
 
         # 1. Register two users, one board, one member add.
         status, alice = post("/auth/register", {

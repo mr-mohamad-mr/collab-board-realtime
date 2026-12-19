@@ -1,6 +1,6 @@
 """Live smoke test for stage 2 (WebSocket live sync).
 
-Starts the real server on 127.0.0.1:8142 with a throwaway DB, then
+Starts the real server on a free 127.0.0.1 port with a throwaway DB, then
 drives it with real ``websockets`` clients (not TestClient):
 
 1. alice + bob register, alice creates a board, adds bob as editor
@@ -27,34 +27,20 @@ import json
 import os
 import secrets
 import subprocess
-import sys
 import tempfile
-import time
-import urllib.request
 from pathlib import Path
 
 import httpx
+from _smokeutil import listen_socket, start_server, wait_healthy
 from websockets.asyncio.client import connect as ws_connect
 
-PORT = 8142
+# The run holds its own listening socket (free port) and hands it to
+# uvicorn, so a stale server on some port can never answer for it.
+SOCK = listen_socket()
+PORT = SOCK.getsockname()[1]
 BASE = f"http://127.0.0.1:{PORT}"
-# Talk to the local server directly: never through HTTP(S)_PROXY from
-# the environment (CI runners and sandboxes often set one, and a proxy
-# cannot reach 127.0.0.1).
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 ROOT = Path(__file__).resolve().parent.parent
 
-
-def _wait_health(timeout: float = 20.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with _NO_PROXY_OPENER.open(f"{BASE}/health", timeout=2) as resp:
-                if resp.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.3)
-    raise RuntimeError("server did not become healthy")
 
 
 async def _recv(ws, wait: float = 5.0) -> dict:
@@ -65,16 +51,9 @@ async def main() -> int:
     db_path = Path(tempfile.mkdtemp(prefix="collab-smoke-")) / "smoke.db"
     env = dict(os.environ, COLLAB_DB_PATH=str(db_path),
                COLLAB_SECRET=secrets.token_urlsafe(48))
-    proc = subprocess.Popen(
-        [
-            sys.executable, "-m", "uvicorn", "app.main:app",
-            "--host", "127.0.0.1", "--port", str(PORT),
-        ],
-        cwd=ROOT, env=env,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    proc = start_server(SOCK, env)
     try:
-        _wait_health()
+        wait_healthy(proc, BASE)
         # trust_env=False: ignore HTTP(S)_PROXY so localhost is reached
         # directly (same as scripts/seed_demo.py).
         async with httpx.AsyncClient(base_url=BASE, trust_env=False) as http:
