@@ -38,6 +38,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
 from . import activity, database, metrics, ratelimit, rooms, schemas, security
+from .headers import SecurityHeadersMiddleware
 from .websocket import router as ws_router
 
 
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Collab Board", version="0.4.0", lifespan=lifespan)
 app.add_middleware(metrics.HTTPMetricsMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)  # outermost: errors get headers too
 
 # The SQLite file the WebSocket handlers open their own connections to.
 # Tests point it at a throwaway DB (see tests/conftest.py).
