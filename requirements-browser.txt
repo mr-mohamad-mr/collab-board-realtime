@@ -1,0 +1,5 @@
+# Real-browser audit (scripts/browser_audit.py): axe-core + CSP + keyboard.
+# Kept out of requirements-dev.txt so the normal test job stays light.
+#   pip install -r requirements-dev.txt -r requirements-browser.txt
+#   python -m playwright install --with-deps chromium-headless-shell
+playwright==1.66.1

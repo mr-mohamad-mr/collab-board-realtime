@@ -90,10 +90,15 @@
       <button type="button" id="zoom-in" class="btn" aria-label="Zoom in">+</button>
     </div>
 
+    <!-- Outside .canvas-wrap: that box is a fixed-height, overflow-hidden
+         frame for the canvas, so text inside it was clipped or covered. -->
+    <p id="canvas-help" class="muted small canvas-help">Keyboard: press N to select the next item and Shift+N for the previous one. Arrow keys move the selected item (hold Shift for bigger steps) or pan the board when nothing is selected. Delete removes the selected item, Escape clears the selection. With a pointer: drag items to move them, double-click empty space to add a note.</p>
+
     <div class="board-layout">
       <div class="canvas-wrap">
         <canvas id="board-canvas" tabindex="0" role="application"
-          aria-label="Collaborative board canvas. Drag items to move them, double-click empty space to add a note, Delete removes the selected item."></canvas>
+          aria-label="Collaborative board canvas" aria-describedby="canvas-help"></canvas>
+        <p id="canvas-announcer" class="visually-hidden" role="status" aria-live="polite"></p>
         <div id="presence-bar" class="presence-bar" aria-label="People on this board"></div>
       </div>
       <aside class="side-panel" aria-label="Board details">

@@ -379,19 +379,119 @@
       }
     }
 
+    // --- keyboard interaction (WCAG 2.1.1 Keyboard, 2.5.7 Dragging) --------
+    // With the canvas focused: n / Shift+n select the next / previous item
+    // in reading order, arrow keys move the selection (Shift = 5x step) or
+    // pan the view when nothing is selected, Delete removes, Escape clears.
+    // Moves are applied locally at once and committed as one update op
+    // after a short pause, so holding an arrow key never floods the server
+    // (30 ops / 10 s per socket).
+    var KEY_STEP = 10;              // world units per arrow press
+    var KEY_PAN = 40;               // screen px per arrow press, nothing selected
+    var COMMIT_DELAY_MS = 350;
+    var pendingMove = null;         // {id, x, y, timer}
+    var TYPE_NAMES = { note: "Note", rect: "Rectangle", text: "Text", circle: "Circle" };
+
+    function announce(text) {
+      if (typeof opts.onAnnounce === "function") { opts.onAnnounce(text); }
+    }
+
+    function describe(item) {
+      var name = TYPE_NAMES[item.type] || "Item";
+      var text = (item.text || "").replace(/\s+/g, " ").trim();
+      if (text.length > 40) { text = text.slice(0, 39) + "…"; }
+      return text ? name + " “" + text + "”" : name;
+    }
+
+    function readingOrder() {
+      return items.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x) || (a.id - b.id); });
+    }
+
+    function selectByKeyboard(step) {
+      var order = readingOrder();
+      if (!order.length) { announce("This board has no items yet."); return; }
+      var idx = order.findIndex(function (it) { return it.id === selectedId; });
+      idx = idx === -1 ? (step > 0 ? 0 : order.length - 1) : (idx + step + order.length) % order.length;
+      var item = order[idx];
+      select(item.id);
+      ensureVisible(item);
+      announce(describe(item) + " selected, " + (idx + 1) + " of " + order.length +
+        ", at " + Math.round(item.x) + ", " + Math.round(item.y) + ". " +
+        (canEdit() ? "Arrow keys move it, Delete removes it." : "Read-only."));
+    }
+
+    function ensureVisible(item) {
+      var tl = toScreen(item.x, item.y);
+      var br = toScreen(item.x + item.w, item.y + item.h);
+      var w = canvas.clientWidth;
+      var h = canvas.clientHeight;
+      if (tl.x < 0 || tl.y < 0 || br.x > w || br.y > h) {
+        view.ox += w / 2 - (tl.x + br.x) / 2;
+        view.oy += h / 2 - (tl.y + br.y) / 2;
+        draw();
+      }
+    }
+
+    function commitPendingMove() {
+      if (!pendingMove) { return; }
+      var move = pendingMove;
+      pendingMove = null;
+      clearTimeout(move.timer);
+      if (typeof opts.onUpdateItem !== "function") { return; }
+      var item = items.find(function (it) { return it.id === move.id; });
+      Promise.resolve(opts.onUpdateItem(move.id, { x: move.x, y: move.y })).then(function () {
+        announce("Moved " + (item ? describe(item) : "item") + " to " + move.x + ", " + move.y + ".");
+      });
+    }
+
+    function moveSelected(dx, dy) {
+      var item = items.find(function (it) { return it.id === selectedId; });
+      if (!item) { return; }
+      if (pendingMove && pendingMove.id !== item.id) { commitPendingMove(); }
+      item.x = clamp(Math.round(item.x + dx), 0, CANVAS_MAX - item.w);
+      item.y = clamp(Math.round(item.y + dy), 0, CANVAS_MAX - item.h);
+      draw();
+      if (pendingMove) { clearTimeout(pendingMove.timer); }
+      pendingMove = { id: item.id, x: item.x, y: item.y, timer: setTimeout(commitPendingMove, COMMIT_DELAY_MS) };
+    }
+
+    var ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
     function onKeyDown(ev) {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }
       if (ev.key === "Delete" || ev.key === "Backspace") {
         if (selectedId != null && canEdit() && typeof opts.onDeleteItem === "function") {
           var id = selectedId;
+          var gone = items.find(function (it) { return it.id === id; });
+          if (pendingMove && pendingMove.id === id) { clearTimeout(pendingMove.timer); pendingMove = null; }
           select(null);
           opts.onDeleteItem(id);
+          if (gone) { announce(describe(gone) + " deleted."); }
           ev.preventDefault();
         }
       } else if (ev.key === "Escape") {
+        commitPendingMove();
         select(null);
         changeTool("select");
+      } else if (ev.key === "n" || ev.key === "N") {
+        commitPendingMove();
+        selectByKeyboard(ev.shiftKey ? -1 : 1);
+        ev.preventDefault();
+      } else if (ARROWS[ev.key]) {
+        var d = ARROWS[ev.key];
+        if (selectedId != null && canEdit()) {
+          var step = ev.shiftKey ? KEY_STEP * 5 : KEY_STEP;
+          moveSelected(d[0] * step, d[1] * step);
+        } else {
+          view.ox -= d[0] * KEY_PAN;
+          view.oy -= d[1] * KEY_PAN;
+          draw();
+        }
+        ev.preventDefault();  // keep the page from scrolling
       }
     }
+
+    function onBlur() { commitPendingMove(); }
 
     // --- public API -------------------------------------------------------
     // Public setter: the page's toolbar calls this, so it must not call
@@ -494,6 +594,7 @@
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("dblclick", onDblClick);
     canvas.addEventListener("keydown", onKeyDown);
+    canvas.addEventListener("blur", onBlur);
     resizeCanvas();
 
     return {
@@ -515,6 +616,7 @@
       draw: draw,
       destroy: function () {
         destroyed = true;
+        commitPendingMove();
         if (resizeObserver) { resizeObserver.disconnect(); }
         canvas.removeEventListener("pointerdown", onPointerDown);
         canvas.removeEventListener("pointermove", onPointerMove);
@@ -523,6 +625,7 @@
         canvas.removeEventListener("wheel", onWheel);
         canvas.removeEventListener("dblclick", onDblClick);
         canvas.removeEventListener("keydown", onKeyDown);
+        canvas.removeEventListener("blur", onBlur);
       },
     };
   }

@@ -410,6 +410,7 @@
       onCursor: function (x, y) { if (sync) { sync.sendCursor(x, y); } },
       onSelect: function (item) { selectedItem = item; renderInspector(); },
       onToolChange: function (tool) { setTool(tool); },
+      onAnnounce: function (text) { $("canvas-announcer").textContent = text; },
     });
 
     sync = CollabSync.createSyncClient(api, boardId, {
