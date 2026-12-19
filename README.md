@@ -136,6 +136,13 @@ POST /boards/{board_id}/ws-ticket   ->  {"ticket": "…", "expires_in": 30}
 WS   /ws/boards/{board_id}?ticket=<ticket>
 ```
 
+A browser handshake from a foreign `Origin` is refused first with
+`4403` (cross-site WebSocket hijacking defence; browsers do not apply
+CORS to WebSockets). Same-host origins pass, extra ones can be listed in
+`COLLAB_ALLOWED_ORIGINS`, and clients that send no `Origin` (CLI,
+scripts) rely on the ticket alone. A refused handshake does not use up
+the ticket.
+
 Auth is checked **before** the socket is accepted: a bad, missing,
 used, expired or other-board ticket closes with `4401`; a non-member
 (or a board that does not exist — same code, so existence is never
@@ -281,6 +288,9 @@ Environment:
   your network unless you opt in).
 - `COLLAB_METRICS_TOKEN` — optional; when set, `GET /metrics` requires
   `Authorization: Bearer <token>` (constant-time compare).
+- `COLLAB_ALLOWED_ORIGINS` — optional, comma-separated extra origins
+  (e.g. `https://board.example.org`) allowed to open the WebSocket from
+  a browser; the app's own host is always allowed.
 
 ## Observability
 

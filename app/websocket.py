@@ -11,6 +11,16 @@ when auth fails — 4401 bad/missing/used/expired ticket, 4404 not a
 member (the same code for a missing board, so existence is never
 leaked, mirroring the REST 404 rule).
 
+Before anything else the handshake's ``Origin`` is checked (cross-site
+WebSocket hijacking defence, close code 4403): a browser always sends
+``Origin`` on a WebSocket handshake and the browser does NOT apply CORS
+to it, so the server has to. Allowed: the same host the request was
+sent to (the app serves its own frontend), plus any origin listed in
+``COLLAB_ALLOWED_ORIGINS`` (comma-separated, e.g. a separate frontend
+host). A handshake with no ``Origin`` is not from a browser page and
+is allowed; the ticket is what authenticates it. The check runs before
+the ticket is redeemed, so a refused handshake does not burn a ticket.
+
 The socket inherits the session's expiry (the JWT ``exp`` the ticket
 was minted from). A watchdog closes it with ``session_expired`` +
 4401 when the session ends, so an open socket cannot outlive its
@@ -37,7 +47,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import time
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -46,6 +58,24 @@ from pydantic import ValidationError
 from . import database, metrics, rooms, security, sync
 
 router = APIRouter()
+
+
+def _allowed_origins() -> set[str]:
+    raw = os.environ.get("COLLAB_ALLOWED_ORIGINS", "")
+    return {o.strip().rstrip("/").lower() for o in raw.split(",") if o.strip()}
+
+
+def origin_allowed(origin: str | None, host: str | None) -> bool:
+    """Same-host or explicitly allowed Origin; a missing Origin passes."""
+    if origin is None:
+        return True
+    origin = origin.strip().rstrip("/").lower()
+    if origin in _allowed_origins():
+        return True
+    parts = urlsplit(origin)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False  # includes the opaque "null" origin
+    return bool(host) and parts.netloc == host.strip().lower()
 
 
 def _authorize(
@@ -90,6 +120,10 @@ def _apply_op(db_path, board_id: int, user_id: int, msg: sync.ClientMessage) -> 
 @router.websocket("/ws/boards/{board_id}")
 async def board_socket(websocket: WebSocket, board_id: int) -> None:
     db_path = websocket.scope["app"].state.db_path
+    if not origin_allowed(websocket.headers.get("origin"), websocket.headers.get("host")):
+        metrics.ws_handshakes.inc(outcome="bad_origin")
+        await websocket.close(code=rooms.CLOSE_FORBIDDEN_ORIGIN, reason="origin not allowed")
+        return
     ticket = websocket.query_params.get("ticket")
     try:
         user, role, revision, session_exp = await anyio.to_thread.run_sync(

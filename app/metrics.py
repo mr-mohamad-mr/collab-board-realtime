@@ -186,7 +186,7 @@ http_duration = Histogram(
 
 ws_handshakes = Counter(
     "collab_ws_handshakes_total",
-    "WebSocket handshakes by outcome (accepted, bad_ticket, not_member).",
+    "WebSocket handshakes by outcome (accepted, bad_origin, bad_ticket, not_member).",
     ("outcome",),
 )
 ws_ops = Counter(

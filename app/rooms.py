@@ -40,6 +40,7 @@ from . import metrics
 # Close codes (4000-4999 are application-defined per RFC 6455).
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_NOT_FOUND = 4404
+CLOSE_FORBIDDEN_ORIGIN = 4403  # browser handshake from a foreign Origin
 CLOSE_TRY_AGAIN_LATER = 1013  # RFC 6455: dropped for lagging behind
 
 # Slow-client guards.
