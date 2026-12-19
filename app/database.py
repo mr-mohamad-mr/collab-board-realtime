@@ -126,7 +126,8 @@ def connect(
     migrations run once per database file per process, not on every
     connection: with one connection per request and per WebSocket op
     they were nearly all of the cost of opening one (median 203 us per
-    connect+close before, 26 us after, same machine; see ADR 0004).
+    connect+close before, 26 us after, same machine; see
+    docs/decisions/0004-connection-per-request.md).
     """
     conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row

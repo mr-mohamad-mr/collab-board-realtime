@@ -312,6 +312,13 @@ first alert is the stale ratio,
 a jump means clients are editing from old state (a sync bug or a
 broadcast backlog), not just that traffic went up.
 
+## Design decisions
+
+The reasoning behind the main choices (single process, WebSocket
+tickets, per-item versions, connection per request, token storage and
+CSP, the WebSocket Origin check) is kept as Architecture Decision
+Records in [`docs/decisions/`](docs/decisions/README.md).
+
 ## Scaling
 
 - **Single process, single replica** — rooms live in memory and the
