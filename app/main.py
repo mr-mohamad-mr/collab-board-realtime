@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 MAX_BODY_BYTES = 128 * 1024
 
 app = FastAPI(
-    title="Collab Board", version="0.4.0", lifespan=lifespan,
+    title="Collab Board", version="1.1.0", lifespan=lifespan,
     max_body_size=MAX_BODY_BYTES,
 )
 app.add_middleware(metrics.HTTPMetricsMiddleware)
