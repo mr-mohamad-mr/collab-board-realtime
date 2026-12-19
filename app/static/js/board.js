@@ -278,7 +278,7 @@
         if (typeof opts.onCreateItem === "function") {
           opts.onCreateItem(item).then(function (created) { if (created) { select(created.id); } });
         }
-        setTool("select");
+        changeTool("select");
         return;
       }
       if (onResizeHandle(w.x, w.y)) {
@@ -389,14 +389,23 @@
         }
       } else if (ev.key === "Escape") {
         select(null);
-        setTool("select");
+        changeTool("select");
       }
     }
 
     // --- public API -------------------------------------------------------
+    // Public setter: the page's toolbar calls this, so it must not call
+    // back into onToolChange (that handler calls setTool again, which
+    // recursed until "Maximum call stack size exceeded").
     function setTool(next) {
       tool = next;
       canvas.style.cursor = next === "pan" ? "grab" : "default";
+    }
+
+    // Tool changes that start on the canvas (Escape, finishing a shape)
+    // tell the page so it can update its toolbar.
+    function changeTool(next) {
+      setTool(next);
       if (typeof opts.onToolChange === "function") { opts.onToolChange(next); }
     }
 
