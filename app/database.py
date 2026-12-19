@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from pathlib import Path
 
 DEFAULT_DB_PATH = Path(
@@ -98,15 +99,47 @@ CREATE INDEX IF NOT EXISTS idx_activity_board ON activity(board_id, id DESC);
 """
 
 
+# Database files whose schema this process has already created/migrated,
+# keyed by (st_dev, st_ino) so a file that is replaced is set up again.
+_ready: set[tuple[int, int]] = set()
+_ready_lock = threading.Lock()
+
+
+def _file_key(db_path: str | Path) -> tuple[int, int] | None:
+    """Identity of a non-empty database file, or None (memory DB, a file
+    that does not exist yet, or one SQLite has only just created empty)."""
+    if str(db_path) == ":memory:" or str(db_path).startswith("file:"):
+        return None
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if st.st_size else None
+
+
 def connect(
     db_path: str | Path = DEFAULT_DB_PATH, *, check_same_thread: bool = True
 ) -> sqlite3.Connection:
+    """Open a connection with row access and foreign keys on.
+
+    The schema script, the WAL switch (persistent in the file) and the
+    migrations run once per database file per process, not on every
+    connection: with one connection per request and per WebSocket op
+    they were nearly all of the cost of opening one (median 203 us per
+    connect+close before, 26 us after, same machine; see ADR 0004).
+    """
     conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript(SCHEMA)
-    _migrate(conn)
+    key = _file_key(db_path)
+    if key is None or key not in _ready:
+        with _ready_lock:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            _migrate(conn)
+            key = _file_key(db_path)
+            if key is not None:
+                _ready.add(key)
     return conn
 
 
