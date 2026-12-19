@@ -312,6 +312,14 @@ first alert is the stale ratio,
 a jump means clients are editing from old state (a sync bug or a
 broadcast backlog), not just that traffic went up.
 
+## Dependencies
+
+All requirements are pinned. Dependabot proposes updates weekly for pip,
+GitHub Actions (pinned by commit SHA) and the Docker base image (pinned
+by digest), and CI runs `pip-audit` over the full resolved tree of
+`requirements.txt`, `requirements-dev.txt` and
+`requirements-browser.txt`, transitive packages included.
+
 ## Design decisions
 
 The reasoning behind the main choices (single process, WebSocket
