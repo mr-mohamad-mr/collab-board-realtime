@@ -341,22 +341,27 @@ Records in [`docs/decisions/`](docs/decisions/README.md).
 
 ## Built with skills
 
-Agent skills used for the December 2026 upgrade (each listed with its
-source repo and what it contributed):
+Agent skills used for the December 2026 upgrades. Third-party skill
+text was used as reference only; every change was verified with tests,
+the smoke scripts, the browser audit or a measurement.
 
-- **fireworks-tech-graph** — [yizhiyanhua-ai/fireworks-tech-graph](https://github.com/yizhiyanhua-ai/fireworks-tech-graph):
-  the architecture diagram's JSON spec, Style 1 rendering and its
-  collision / marker / geometry / composition checks; PNG export for
-  visual review.
-- **property-based-testing** — [trailofbits/skills](https://github.com/trailofbits/skills):
-  choosing the strongest property per target (model oracle for the
-  sync engine, domain oracle for validation, round-trip for tokens),
-  and pushing constraints into strategies instead of `assume()`. The
-  suite surfaced the three input bugs fixed in `fix(api)`.
-- **observability-and-instrumentation** — [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills):
-  starting from operator questions, RED metrics with histograms rather
-  than averages, and bounded-cardinality labels (route templates, no
-  ids).
+| Skill | Source | What it changed |
+| --- | --- | --- |
+| fireworks-tech-graph | [yizhiyanhua-ai/fireworks-tech-graph](https://github.com/yizhiyanhua-ai/fireworks-tech-graph) | The architecture diagram: JSON spec, rendering and its collision / marker / geometry checks, PNG export for visual review. |
+| property-based-testing | [trailofbits/skills](https://github.com/trailofbits/skills) | The Hypothesis suite (model oracle for the sync engine, domain oracle for validation, round-trip for tokens), which found the three input bugs fixed in `fix(api)`. |
+| observability-and-instrumentation | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | `/metrics`: RED metrics with histograms, labels with bounded cardinality (route templates, no ids). |
+| systematic-debugging | [obra/superpowers](https://github.com/obra/superpowers) | Root cause before fix for the smoke-test port flake, the toolbar "Maximum call stack size exceeded" loop, the intermittent SQLite cross-thread `500` and the 40 ms Nagle delay in the smoke harness, each with a regression test. |
+| security-and-hardening | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Strict CSP and security headers on every response, `no-store` on auth and board data, the 128 KiB body cap. |
+| accessibility | [addyosmani/web-quality-skills](https://github.com/addyosmani/web-quality-skills) | Keyboard editing of the canvas (WCAG 2.1.1 / 2.5.7), live-region announcements, the axe-core browser audit. |
+| web-design-guidelines | [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) | High-contrast `:focus-visible` ring, `prefers-reduced-motion`, keyboard help as visible text outside the clipped canvas frame. |
+| fastapi | [fastapi/fastapi](https://github.com/fastapi/fastapi) | `max_body_size` request cap; the dependency-threading behaviour behind the `get_db` fix. |
+| websocket-engineer | [jeffallan/claude-skills](https://github.com/jeffallan/claude-skills) | `Origin` check on WebSocket handshakes (close `4403`, `COLLAB_ALLOWED_ORIGINS`). |
+| performance-optimization | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Measure first: `scripts/bench.py`, then schema setup once per database file (connect+close median 203 us to 26 us, measured). |
+| docker-build-strategies | [docker/skills](https://github.com/docker/skills) | Multi-stage Dockerfile, base pinned by digest, cache and bind mounts, fixed non-root uid, tighter `.dockerignore`, Docker build-and-run CI job. |
+| ci-cd-security | [superagent-ai/skills](https://github.com/superagent-ai/skills) | Workflow scan: actions pinned to commit SHAs, `permissions: {}` plus read-only per job, no persisted checkout credentials. |
+| supply-chain-risk-auditor | [trailofbits/skills](https://github.com/trailofbits/skills) | Dependency audit (no advisories, no abandoned upstreams); closed its transitive-dependency gap with a `pip-audit` CI job. |
+| documentation-and-adrs | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Six Architecture Decision Records in `docs/decisions/`. |
+| changelog-automation | [wshobson/agents](https://github.com/wshobson/agents) | `CHANGELOG.md` in Keep a Changelog format and the 1.1.0 release notes. |
 
 ## License
 
