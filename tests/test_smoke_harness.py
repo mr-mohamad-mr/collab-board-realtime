@@ -84,3 +84,41 @@ def test_smoke_server_answers_on_the_held_socket(monkeypatch, tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_keep_alive_requests_are_not_held_back_by_nagle(monkeypatch, tmp_path):
+    """uvicorn treats an inherited --fd as AF_UNIX and never sets
+    TCP_NODELAY on accepted connections; with Nagle + delayed ACK every
+    request after the first on a keep-alive connection took ~40 ms.
+    listen_socket sets TCP_NODELAY on the listener (Linux passes it on
+    to accepted sockets)."""
+    import os
+    import secrets
+    import statistics
+    import time
+
+    import httpx
+    from _smokeutil import start_server
+
+    monkeypatch.delenv("SMOKE_PORT", raising=False)
+    sock = listen_socket()
+    assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+    port = sock.getsockname()[1]
+    env = dict(os.environ, COLLAB_ENV="dev", COLLAB_DB_PATH=str(tmp_path / "s.db"),
+               COLLAB_SECRET=secrets.token_urlsafe(48))
+    proc = start_server(sock, env)
+    try:
+        base = f"http://127.0.0.1:{port}"
+        wait_healthy(proc, base, timeout=30)
+        with httpx.Client(base_url=base, trust_env=False) as http:
+            http.get("/health")
+            samples = []
+            for _ in range(15):
+                t0 = time.perf_counter()
+                http.get("/health").raise_for_status()
+                samples.append(time.perf_counter() - t0)
+        # Nagle-bound requests sit at >= 40 ms; healthy ones are a few ms.
+        assert statistics.median(samples) < 0.030, samples
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

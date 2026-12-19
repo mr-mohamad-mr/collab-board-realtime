@@ -49,6 +49,11 @@ def listen_socket() -> socket.socket:
         raise SmokeServerError(
             f"SMOKE_PORT={pinned} is already in use by another process"
         ) from exc
+    # uvicorn wraps an inherited --fd as AF_UNIX, so asyncio never sets
+    # TCP_NODELAY on the connections it accepts; Nagle + delayed ACK then
+    # added ~40 ms to every keep-alive request. Linux copies TCP_NODELAY
+    # from the listening socket to accepted ones, so set it here.
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.listen(128)
     return sock
 
