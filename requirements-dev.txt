@@ -4,5 +4,5 @@ pytest==9.2.0
 httpx==0.29.0       # TestClient transport + seed script
 websockets==17.4    # live smoke-test client
 PyYAML==6.0.5       # stage-4 smoke test validates docker-compose.yml
-hypothesis==6.177.1  # property-based tests (tests/test_properties.py)
+hypothesis==6.177.3  # property-based tests (tests/test_properties.py)
 ruff==0.17.8
