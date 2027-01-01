@@ -13,6 +13,7 @@ move these counters to Redis. Behind a reverse proxy, run uvicorn with
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import threading
 import time
@@ -66,6 +67,27 @@ class SlidingWindowLimiter:
 login_by_ip = SlidingWindowLimiter(LOGIN_MAX_PER_IP, WINDOW_SECONDS)
 login_by_username = SlidingWindowLimiter(LOGIN_MAX_PER_USERNAME, WINDOW_SECONDS)
 register_by_ip = SlidingWindowLimiter(REGISTER_MAX_PER_IP, WINDOW_SECONDS)
+
+
+def client_key(host: str | None) -> str:
+    """Normalise a client address into a rate-limit key.
+
+    IPv6 hosts are keyed by their /64: every ISP hands a subscriber at least
+    a /64, so keying by the full address lets one client rotate through
+    2**64 addresses and never hit the per-IP limit. IPv4-mapped IPv6
+    addresses collapse to their IPv4 form so both spellings share a bucket.
+    """
+    if not host:
+        return "unknown"
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return host
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
 
 
 def retry_after_header(wait: float) -> dict[str, str]:

@@ -57,3 +57,21 @@ def test_limiter_window_slides(monkeypatch):
     assert limiter.hit("other") == 0  # keys are independent
     now[0] += 10.5
     assert limiter.hit("k") == 0
+
+
+def test_client_key_groups_ipv6_by_slash_64():
+    a = ratelimit.client_key("2001:db8:1:2:aaaa:bbbb:cccc:dddd")
+    b = ratelimit.client_key("2001:db8:1:2:1111:2222:3333:4444")
+    assert a == b == "2001:db8:1:2::/64"
+    assert ratelimit.client_key("2001:db8:1:3::1") != a
+
+
+def test_client_key_keeps_ipv4_and_collapses_mapped_addresses():
+    assert ratelimit.client_key("203.0.113.9") == "203.0.113.9"
+    assert ratelimit.client_key("::ffff:203.0.113.9") == "203.0.113.9"
+    assert ratelimit.client_key("fe80::1%eth0") == "fe80::/64"
+
+
+def test_client_key_handles_missing_and_non_ip_hosts():
+    assert ratelimit.client_key(None) == "unknown"
+    assert ratelimit.client_key("testclient") == "testclient"

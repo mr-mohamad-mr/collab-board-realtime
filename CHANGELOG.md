@@ -8,6 +8,9 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Security
+- Login and register rate limits key IPv6 clients by their /64 (and IPv4-mapped addresses as IPv4), so one client can no longer dodge the per-IP limit by rotating addresses inside its own prefix.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added

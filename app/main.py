@@ -253,7 +253,7 @@ async def metrics_endpoint(request: Request) -> PlainTextResponse:
 
 
 def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    return ratelimit.client_key(request.client.host if request.client else None)
 
 
 def _enforce(limiter: ratelimit.SlidingWindowLimiter, key: str) -> None:
